@@ -446,6 +446,14 @@ pub struct ListState {
     pub scroll: usize,
 }
 
+/// Most recent input source that picked a song for the sidebar cover preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewInput {
+    Mouse,
+    #[default]
+    Keyboard,
+}
+
 /// Multi-select edit mode on playlist detail pages (including Favorites).
 #[derive(Debug, Clone, Default)]
 pub struct SelectionState {
@@ -652,6 +660,9 @@ pub struct App {
     pub preview_cover_loaded: Option<Arc<DecodedCover>>,
     pub preview_cover_pending: Option<String>,
     pub preview_cover_failed: Option<String>,
+    pub preview_source: PreviewInput,
+    pub preview_last_mouse_song: Option<String>,
+    pub preview_last_key_song: Option<String>,
     pub cover_protocol: EffectiveCover,
     pub kitty_env: bool,
     pub truecolor: bool,
@@ -892,6 +903,9 @@ impl App {
             preview_cover_loaded: None,
             preview_cover_pending: None,
             preview_cover_failed: None,
+            preview_source: PreviewInput::Keyboard,
+            preview_last_mouse_song: None,
+            preview_last_key_song: None,
             cover_protocol,
             kitty_env,
             truecolor,
@@ -1973,13 +1987,21 @@ impl App {
     }
 
     fn on_cover_done(&mut self, key: String, result: Result<DecodedCover, String>) {
-        let is_current = self.cover_pending.as_deref() == Some(key.as_str());
+        let current_cover_ref = self
+            .player
+            .current_song_id()
+            .and_then(|id| self.songs.get(id))
+            .and_then(|s| s.cover.clone());
+        let is_current_wait = self.cover_pending.as_deref() == Some(key.as_str());
         let is_preview = self.preview_cover_pending.as_deref() == Some(key.as_str());
         let is_preview_target = self.preview_cover_ref.as_deref() == Some(key.as_str());
-        if !is_current && !is_preview && !is_preview_target {
+        let matches_current = is_current_wait || current_cover_ref.as_deref() == Some(key.as_str());
+        if !is_current_wait && !is_preview && !is_preview_target && !matches_current {
             return;
         }
-        if is_current {
+        if is_current_wait {
+            self.cover_pending = None;
+        } else if matches_current && self.cover_pending.as_deref() == Some(key.as_str()) {
             self.cover_pending = None;
         }
         if is_preview {
@@ -1990,7 +2012,10 @@ impl App {
                 let accent = cover.accent;
                 let arc = Arc::new(cover);
                 self.cover_cache.insert(key.clone(), arc.clone());
-                if is_current {
+                if matches_current {
+                    // A request that started as a preview can finish after the
+                    // song becomes the playing song; apply it as the current
+                    // cover/theme instead of discarding it.
                     self.cover_loaded = Some(arc.clone());
                     self.cover_error = None;
                     if self.cfg.ui.theme_mode() == ThemeMode::Cover {
@@ -2005,7 +2030,7 @@ impl App {
                 }
             }
             Err(e) => {
-                if is_current {
+                if matches_current {
                     tracing::warn!("cover failed: {e}");
                     self.cover_error = Some(e);
                     self.cover_loaded = None;
@@ -2037,58 +2062,93 @@ impl App {
         }
     }
 
-    /// Which song's cover the sidebar should show right now: mouse-hovered song
-    /// row first, then keyboard-highlighted song row, else the playing song.
+    fn hovered_song_id(&self) -> Option<String> {
+        if self.overlay.is_some() {
+            return None;
+        }
+        let (col, row) = self.pointer?;
+        let region = self
+            .hit_regions
+            .iter()
+            .rev()
+            .find(|r| mouse_inside(r.rect, col, row))?;
+        let HitAction::PageRow(sel) = &region.action else {
+            return None;
+        };
+        let rows = self.current_rows();
+        let idx = selected_row_index(&rows, *sel)?;
+        self.row_song_id(&rows[idx])
+    }
+
+    fn keyboard_selected_song_id(&self) -> Option<String> {
+        if self.focus != FocusPane::Content || self.route == Route::NowPlaying {
+            return None;
+        }
+        self.song_id_at_selection_cursor()
+    }
+
+    /// Which song's cover the sidebar should show right now. The most recent
+    /// input source wins: moving the keyboard cursor to B selects B preview even
+    /// if the mouse still rests on song A; hovering the mouse onto another song
+    /// switches back to that hovered song.
     pub fn sidebar_preview_target_song(&self) -> Option<String> {
         if self.overlay.is_some() {
             return self.player.current_song_id().map(str::to_owned);
         }
-        if let Some((col, row)) = self.pointer {
-            if let Some(region) = self
-                .hit_regions
-                .iter()
-                .rev()
-                .find(|r| mouse_inside(r.rect, col, row))
-            {
-                if let HitAction::PageRow(sel) = &region.action {
-                    let rows = self.current_rows();
-                    if let Some(idx) = selected_row_index(&rows, *sel) {
-                        if let Some(song_id) = self.row_song_id(&rows[idx]) {
-                            return Some(song_id);
-                        }
-                    }
-                }
-            }
+        let mouse_song = self.hovered_song_id();
+        let key_song = self.keyboard_selected_song_id();
+        let current = self.player.current_song_id().map(str::to_owned);
+        match self.preview_source {
+            PreviewInput::Mouse => mouse_song.or(key_song).or(current),
+            PreviewInput::Keyboard => key_song.or(mouse_song).or(current),
         }
-        if self.focus == FocusPane::Content && self.route != Route::NowPlaying {
-            if let Some(song_id) = self.song_id_at_selection_cursor() {
-                return Some(song_id);
-            }
-        }
-        self.player.current_song_id().map(str::to_owned)
     }
 
     /// Refresh the sidebar cover preview target and fetch its cover
     /// asynchronously (into the cover cache) without touching the active theme.
     pub fn refresh_sidebar_preview(&mut self) {
+        // Track which input source picked the current preview target.
+        let mouse_song = self.hovered_song_id();
+        if mouse_song != self.preview_last_mouse_song {
+            let inside_song = mouse_song.is_some();
+            self.preview_last_mouse_song = mouse_song.clone();
+            if inside_song {
+                self.preview_source = PreviewInput::Mouse;
+            } else if self.preview_source == PreviewInput::Mouse {
+                self.preview_source = PreviewInput::Keyboard;
+            }
+        }
+        let key_song = self.keyboard_selected_song_id();
+        if key_song != self.preview_last_key_song {
+            let inside_song = key_song.is_some();
+            self.preview_last_key_song = key_song.clone();
+            if inside_song {
+                self.preview_source = PreviewInput::Keyboard;
+            } else if self.preview_source == PreviewInput::Keyboard {
+                self.preview_source = PreviewInput::Mouse;
+            }
+        }
+
         let target = self.sidebar_preview_target_song();
         let current = self.player.current_song_id().map(str::to_owned);
-        if target.is_none() || target == current {
-            self.preview_song_id = target;
-            self.preview_cover_ref = self
-                .preview_song_id
+        let target_ref_for = |app: &App, target: &Option<String>| -> Option<String> {
+            target
                 .as_ref()
-                .and_then(|id| self.songs.get(id))
-                .and_then(|s| s.cover.clone());
-            self.preview_cover_loaded = None;
+                .and_then(|id| app.songs.get(id))
+                .and_then(|s| s.cover.clone())
+        };
+        if target.is_none() || target == current {
+            let target_ref = target_ref_for(self, &target);
+            self.preview_song_id = target;
+            if self.preview_cover_ref != target_ref {
+                self.preview_cover_loaded = None;
+            }
+            self.preview_cover_ref = target_ref;
             self.preview_cover_pending = None;
             self.preview_cover_failed = None;
             return;
         }
-        let target_ref = target
-            .as_ref()
-            .and_then(|id| self.songs.get(id))
-            .and_then(|s| s.cover.clone());
+        let target_ref = target_ref_for(self, &target);
         let changed = self.preview_song_id != target || self.preview_cover_ref != target_ref;
         self.preview_song_id = target;
         if changed {

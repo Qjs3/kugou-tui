@@ -437,55 +437,53 @@ fn sidebar_is_current(app: &App, kind: &SidebarKind) -> bool {
 }
 
 fn sidebar_cover_geometry(inner: Rect, full: bool) -> Option<(u16, Rect, Rect)> {
-    if full {
-        if inner.width < 8 || inner.height < 6 {
-            return None;
-        }
-        let max_outer_h = ((inner.height as f32 * 0.32).round() as u16).clamp(5, 11);
-        let max_rows_by_width = inner.width.saturating_sub(2) / 2;
-        let rows = max_outer_h.saturating_sub(2).max(1).min(max_rows_by_width);
-        if rows == 0 {
-            return None;
-        }
-        let img_cols = rows * 2;
-        let outer_w = img_cols + 2;
-        let outer_h = rows + 2;
-        if outer_h + 2 > inner.height {
-            return None;
-        }
-        let x = inner.x;
-        let y = inner.y + inner.height - outer_h;
-        let outer = Rect::new(x, y, outer_w, outer_h);
-        let interior = Rect::new(x + 1, y + 1, img_cols, rows);
-        Some((outer_h + 1, outer, interior))
-    } else {
-        // Compact 4-column icon rail: a tiny square 2x1 cover at bottom-left.
-        if inner.width < 2 || inner.height < 2 {
-            return None;
-        }
-        let rect = Rect::new(inner.x, inner.y + inner.height - 1, 2, 1);
-        Some((1, rect, rect))
+    // Small / compact layouts hide the preview so navigation entries keep room.
+    if !full || inner.width < 16 || inner.height < 24 {
+        return None;
     }
+    // Fill the full sidebar inner width; keep square pixels (terminal cells 1:2)
+    // so the cover takes inner_width / 2 rows, with one horizontal divider above.
+    let cover_cols = inner.width;
+    let cover_rows = (cover_cols / 2).max(3);
+    let footer_h = cover_rows + 1;
+    if footer_h + 2 > inner.height {
+        return None;
+    }
+    let y = inner.y + inner.height - cover_rows;
+    let cover = Rect::new(inner.x, y, cover_cols, cover_rows);
+    Some((footer_h, cover, cover))
 }
 
 fn sidebar_cover_state(app: &App) -> (Option<Arc<DecodedCover>>, String, bool) {
-    let current_id = app.player.current_song_id().map(str::to_owned);
-    let preview_id = app
-        .preview_song_id
-        .clone()
-        .filter(|id| Some(id) != current_id.as_ref());
-    let song_id = preview_id.clone().or(current_id);
-    let (cover, loading) = if preview_id.is_some() {
-        let cover = app
-            .preview_cover_loaded
-            .clone()
-            .filter(|c| app.preview_cover_ref.as_deref() == Some(c.key.as_str()));
-        let loading = app.preview_cover_pending.is_some() && cover.is_none();
-        (cover, loading)
-    } else {
-        (app.cover_loaded.clone(), app.cover_pending.is_some() && app.cover_loaded.is_none())
-    };
-    let title = song_id
+    let target_id = app
+        .sidebar_preview_target_song()
+        .or_else(|| app.player.current_song_id().map(str::to_owned));
+    let target_ref = target_id
+        .as_deref()
+        .and_then(|id| app.songs.get(id))
+        .and_then(|s| s.cover.clone());
+    let cover = target_ref.as_ref().and_then(|reference| {
+        app.cover_loaded
+            .as_ref()
+            .filter(|c| &c.key == reference)
+            .cloned()
+            .or_else(|| {
+                app.preview_cover_loaded
+                    .as_ref()
+                    .filter(|c| &c.key == reference)
+                    .cloned()
+            })
+            .or_else(|| app.cover_cache.get(reference).cloned())
+    });
+    let loading = cover.is_none()
+        && target_ref
+            .as_deref()
+            .map(|r| {
+                app.cover_pending.as_deref() == Some(r)
+                    || app.preview_cover_pending.as_deref() == Some(r)
+            })
+            .unwrap_or(false);
+    let title = target_id
         .as_deref()
         .and_then(|id| app.songs.get(id))
         .map(|s| s.title.clone())
@@ -493,15 +491,14 @@ fn sidebar_cover_state(app: &App) -> (Option<Arc<DecodedCover>>, String, bool) {
     (cover, title, loading)
 }
 
-fn draw_sidebar_cover(frame: &mut Frame, app: &mut App, interior: Rect, full: bool) {
+fn draw_sidebar_cover(frame: &mut Frame, app: &mut App, interior: Rect, _full: bool) {
     if interior.width == 0 || interior.height == 0 {
         return;
     }
     let (cover, title, loading) = sidebar_cover_state(app);
     let bg = c_panel();
     frame.render_widget(Block::default().style(Style::default().bg(bg)), interior);
-    let protocol = app.cover_protocol;
-    match protocol {
+    match app.cover_protocol {
         EffectiveCover::Kitty => {
             if let Some(c) = cover.clone() {
                 app.cover_plans.push(KittyPlacement {
@@ -581,7 +578,6 @@ fn draw_sidebar_cover(frame: &mut Frame, app: &mut App, interior: Rect, full: bo
             );
         }
     }
-    let _ = full;
 }
 
 fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
@@ -691,15 +687,17 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
         }
     }
 
-    if let Some((_h, outer, interior)) = cover_geom {
-        if full {
-            frame.render_widget(
-                Block::bordered()
-                    .border_style(Style::default().fg(c_border()).bg(c_panel()))
-                    .style(panel_style()),
-                outer,
-            );
-        }
+    if let Some((_h, cover_rect, interior)) = cover_geom {
+        // Horizontal divider between navigation entries and the cover preview;
+        // the cover itself has no separate frame and fills the sidebar width.
+        let divider_y = cover_rect.y.saturating_sub(1);
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "─".repeat(inner.width as usize),
+                Style::default().fg(c_border()).bg(c_panel()),
+            )),
+            Rect::new(inner.x, divider_y, inner.width, 1),
+        );
         draw_sidebar_cover(frame, app, interior, full);
     }
 }

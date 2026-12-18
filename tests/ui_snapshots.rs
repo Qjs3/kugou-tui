@@ -850,15 +850,14 @@ fn kitty_cover_plan_is_emitted_only_in_kitty_mode_and_while_now_playing_visible(
     let _ = h.render(80, 24);
     assert!(h.app.cover_plans.is_empty());
     h.key(KeyCode::Esc);
-    // leaving NowPlaying: sidebar bottom cover (rail) and wide-layout playbar thumbnail both have Kitty plans
+    // leaving NowPlaying: wide layout has both full-width sidebar cover and playbar thumbnail
     h.key(KeyCode::Tab);
     let _ = h.render(140, 40);
     assert!(h.app.cover_plans.iter().any(|p| p.key.starts_with("bar:") && (p.cols, p.rows) == (2, 1)), "playbar kitty thumbnail expected on wide layout: {:?}", h.app.cover_plans.iter().map(|p| p.key.clone()).collect::<Vec<_>>());
-    assert!(h.app.cover_plans.iter().any(|p| p.key.starts_with("sidebar:")), "sidebar cover kitty placement missing");
-    // at 80 cols the playbar thumbnail falls back, but the compact sidebar still shows its 2x1 cover
+    assert!(h.app.cover_plans.iter().any(|p| p.key.starts_with("sidebar:") && (p.cols, p.rows) == (22, 11)), "sidebar cover should fill sidebar width: {:?}", h.app.cover_plans.iter().map(|p| (p.key.clone(), p.cols, p.rows)).collect::<Vec<_>>());
+    // at 80x24 the interface is small: cover preview hidden and playbar thumbnail falls back
     let _ = h.render(80, 24);
-    assert!(h.app.cover_plans.iter().any(|p| p.key.starts_with("sidebar:") && (p.cols, p.rows) == (2, 1)));
-    assert!(!h.app.cover_plans.iter().any(|p| p.key.starts_with("bar:")));
+    assert!(h.app.cover_plans.is_empty(), "small layout should hide all Kitty previews: {:?}", h.app.cover_plans.iter().map(|p| p.key.clone()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -3100,4 +3099,113 @@ fn playing_song_row_is_lightly_highlighted_across_lists() {
         other_cell.bg, theme.panel_hi,
         "non-playing row must not use the playing highlight"
     );
+}
+
+
+#[test]
+fn sidebar_cover_input_source_priority_full_width_divider_and_small_layout_hide() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(400);
+    h.app
+        .library
+        .create_playlist("预览布局", "", &[], None, h.app.store.as_ref())
+        .unwrap();
+    let pid = h.app.library.playlists[0].id.clone();
+    for sid in ["s01", "s02", "s03"] {
+        h.app.library.add_to_playlist(&pid, sid, h.app.store.as_ref()).unwrap();
+    }
+    h.app.navigate(Route::Playlist(pid));
+    h.app.cover_protocol = EffectiveCover::Halfblock;
+    let _ = h.render(140, 40);
+    let rows = h.app.current_rows();
+    let row_rect = |h: &Harness, song: &str| -> ratatui::layout::Rect {
+        let ord = rows
+            .iter()
+            .filter(|r| r.is_selectable())
+            .position(|r| matches!(&r.kind, RowKind::Song(id) if id == song))
+            .unwrap();
+        h.app
+            .hit_regions
+            .iter()
+            .find(|r| r.action == HitAction::PageRow(ord))
+            .map(|r| r.rect)
+            .unwrap()
+    };
+    let r_s01 = row_rect(&h, "s01");
+    let r_s02 = row_rect(&h, "s02");
+    let r_s03 = row_rect(&h, "s03");
+
+    // 1) Hover A (s01), then move keyboard to B (s02) while mouse stays on A:
+    // the last input source (keyboard -> s02) wins.
+    h.move_mouse(r_s01.x + 6, r_s01.y);
+    h.pump(60);
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s01"), "hover A");
+    h.key(KeyCode::Char('j')); // keyboard cursor -> s02
+    h.pump(20);
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s02"), "keyboard B should win over resting hover A");
+    // Moving the mouse within the same row A must not steal priority back.
+    h.move_mouse(r_s01.x + 10, r_s01.y);
+    h.pump(20);
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s02"));
+    // 2) Hovering another song C (s03) switches preview to C.
+    h.move_mouse(r_s03.x + 6, r_s03.y);
+    h.pump(20);
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s03"), "hovering another song selects it");
+
+    // 3) Full-width cover with horizontal divider and no separate cover border.
+    let (_, cells, w) = h.render_full(140, 40);
+    // 140x40: sidebar area y=2 h=33, bordered inner: x=1..23, y=3..34.
+    // Cover fills inner width 22 x 11 rows at y=23; divider is at y=22.
+    for x in 1..23u16 {
+        assert_eq!(cell_at(&cells, w, x, 22).symbol(), "─", "sidebar divider missing at x={x}");
+    }
+    assert_eq!(cell_at(&cells, w, 1, 23).symbol(), "▀", "cover should fill the sidebar width starting at its left edge");
+    assert_eq!(cell_at(&cells, w, 22, 23).symbol(), "▀", "cover should fill the sidebar width to its right edge");
+    assert_eq!(cell_at(&cells, w, 1, 22).symbol(), "─", "cover must not draw its own top-left border");
+
+    // 4) Small interfaces hide the preview.
+    let (_, small_cells, sw) = h.render_full(80, 24);
+    let mut small_cover_cells = 0usize;
+    for y in 0..24u16 {
+        for x in 0..4u16 {
+            if cell_at(&small_cells, sw, x, y).symbol() == "▀" {
+                small_cover_cells += 1;
+            }
+        }
+    }
+    assert_eq!(small_cover_cells, 0, "compact 80x24 sidebar should hide the cover preview");
+    let (_, short_cells, ww) = h.render_full(140, 24);
+    let mut short_cover_cells = 0usize;
+    for y in 0..24u16 {
+        for x in 0..24u16 {
+            if cell_at(&short_cells, ww, x, y).symbol() == "▀" {
+                short_cover_cells += 1;
+            }
+        }
+    }
+    assert_eq!(short_cover_cells, 0, "short wide interface should hide the cover preview");
+
+    // 5) Bug: when the newly playing song equals the hovered song, the cover
+    // must still show immediately (request labeled preview reused as current).
+    let _ = h.render(140, 40);
+    h.move_mouse(r_s02.x + 6, r_s02.y); // hover s02
+    h.key(KeyCode::Char('j')); // cursor back? ensure cursor on s02: use keys to select s02 row
+    h.key(KeyCode::Char('g'));
+    h.key(KeyCode::Char('j')); // row 1 = s02
+    h.pump(400); // preview s02 loaded while hovered
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s02"));
+    h.key(KeyCode::Enter); // play hovered/cursor s02
+    h.pump(400);
+    assert_eq!(h.app.player.current_song_id(), Some("s02"));
+    let (_, new_cells, nw) = h.render_full(140, 40);
+    let mut sidebar_cover_cells = 0usize;
+    for y in 23..34u16 {
+        for x in 1..23u16 {
+            if cell_at(&new_cells, nw, x, y).symbol() == "▀" {
+                sidebar_cover_cells += 1;
+            }
+        }
+    }
+    assert!(sidebar_cover_cells > 200, "playing the hovered song should still render its cover in the sidebar, found {sidebar_cover_cells} cells");
 }
