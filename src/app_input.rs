@@ -632,6 +632,18 @@ impl App {
             _ => {}
         }
 
+        // `0`: login shortcut. Logged out -> open the login overlay and start
+        // the QR flow immediately (real Kugou QR when --provider kugou).
+        if key.code == KeyCode::Char('0') && !shift && !ctrl && !alt {
+            self.focus = FocusPane::Content;
+            let logged_in = self.auth.user.is_some();
+            self.open_login_overlay();
+            if !logged_in {
+                self.login_menu_select(0);
+            }
+            return;
+        }
+
         // Quick nav digits 1..9 still jump directly to top-level pages.
         if let KeyCode::Char(c) = key.code {
             if !shift && !ctrl && !alt {

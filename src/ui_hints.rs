@@ -193,7 +193,7 @@ fn overlay_chips(app: &App) -> Vec<(String, String)> {
             ],
             LoginStage::Qr => {
                 if app.auth_backend.id() == "kugou" {
-                    vec![chip("Enter", "立即检查扫码"), chip("自动", "每 2 秒轮询"), chip("R", "刷新二维码"), chip("Esc", "关闭")]
+                    vec![chip("Enter", "检查"), chip("自动", "每2秒"), chip("R", "刷新"), chip("Esc", "关闭")]
                 } else {
                     vec![chip("Enter", "模拟扫码并确认"), chip("R", "刷新二维码"), chip("Esc", "关闭")]
                 }

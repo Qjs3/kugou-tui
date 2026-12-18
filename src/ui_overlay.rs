@@ -66,7 +66,7 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("导航键", "Up/Down 选择列表项；Left/Right 切换 tab（搜索页切分类，其他页切顶层页签）"),
         Key("H/L 或 ←/→", "搜索页（非输入态）切搜索分类；其他页面按 首页→搜索→榜单→…→账号 循环切页签"),
         Key("[ / ]", "任何普通页面都可切 tab（同 Left/Right 的作用）· 顶栏「‹ ›」可点击切页签"),
-        Key("1…9", "快速跳转：1 首页 2 搜索 3 榜单 4 最近 5 收藏 6 下载 7 队列 8 设置 9 账号"),
+        Key("0 / 1…9", "0 打开登录（未登录直达扫码）；1 首页 2 搜索 3 榜单 4 最近 5 收藏 6 下载 7 队列 8 设置 9 账号"),
         Key("g / G", "跳到列表首项 / 末项 · PageUp/PageDown 或 d/u 翻 5 项"),
         Key("Enter", "激活当前项；播放条焦点或正在播放页为展开 / 收起；侧边栏为进入内容区"),
         Key("Tab", "展开或收起正在播放（弹层内改为切换焦点）；与页签切换无关"),
@@ -118,7 +118,7 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("离线优先", "已完成下载的歌曲直接播放下载文件（不经过 Provider）；播放中自动预加载下一首，取消/失败保留 .part 可断点续传"),
         Key("B / C", "B 打开分类浏览（Enter 切换标签/排序/播放）· C 打开社区（当前歌曲的评论/分享/关注）"),
         Key("社区页", "N 写评论 · S 分享（弹层中 Enter 通过 OSC52 复制终端剪贴板）· Enter 点赞评论 · X/Delete 删除自己的评论"),
-        Key("登录弹层", "账号页（9）→ 登录：扫码（Enter 模拟确认，R 刷新）、手机号（Tab 到发送，演示验证码 123456）、邮箱+密码（≥4 位）"),
+        Key("登录弹层", "按 0 或账号页（9）→ 登录：Mock 模式扫码 Enter 模拟确认；--provider kugou 为真实酷狗扫码（每 2 秒轮询，Enter 立即检查，R 刷新）；手机号（演示验证码 123456）、邮箱+密码（≥4 位）"),
         Key("云同步", "账号页 → 云同步：与 <data_dir>/sync/kgm_sync.json 双向合并收藏/歌单/最近/搜索历史/关注/评论"),
         Key("音质切换", "设置页切换音质后立即从当前位置重新解析当前歌曲；暂停状态保持不变"),
         Header("每日 VIP（复刻 e-cells 自动领取）"),
@@ -718,8 +718,9 @@ fn render_real_qr_panel(frame: &mut Frame, app: &mut App, area: Rect, st: &Login
     let white_bg = Style::default().bg(Color::Rgb(255, 255, 255));
     let ink = Color::Rgb(25, 25, 25);
 
-    if area.height >= need_inner + 2 {
+    if area.height >= need_inner + 3 {
         // ---------------- Bordered modal layout (tall terminals) ----------------
+        // (one extra row leaves room for the global key-hint bar at the bottom)
         let inner = modal(frame, area, panel_w, need_inner + 2, title, &theme);
         if inner.height < need_inner {
             return;
@@ -755,50 +756,57 @@ fn render_real_qr_panel(frame: &mut Frame, app: &mut App, area: Rect, st: &Login
         return;
     }
 
-    if area.height >= rows + 3 {
+    // The bottom row of the frame is always overwritten by the global hint bar
+    // (which already shows "Enter 立即检查 / R 刷新 / Esc 关闭" for the QR
+    // overlay), so the compact panel reserves it and uses the full width.
+    let compact_h = area.height.saturating_sub(1);
+    if compact_h >= rows + 2 {
         // ---------------- Compact white panel (fits 80x24) ----------------
-        // Layout: [quiet >=1 row] [QR rows] [quiet 1 row] [info] [buttons if room].
-        // Everything below the QR stays on a white background so the bottom
-        // quiet zone is generous even on a 24-row terminal.
-        let h = area.height;
-        let x = area.x + area.width.saturating_sub(panel_w) / 2;
-        let rect = Rect::new(x, area.y, panel_w, h);
+        // Layout: white quiet rows (>=1 top, >=1 bottom) + QR rows; status text
+        // sits in the right margin at least 4 columns away from the QR so the
+        // quiet zone stays intact and the code remains scannable on 80x24.
+        let h = compact_h;
+        let rect = Rect::new(area.x, area.y, area.width.max(w_px as u16), h);
+        let rect = Rect { width: rect.width.min(area.width), ..rect };
         frame.render_widget(Clear, rect);
         frame.render_widget(Block::default().style(white_bg), rect);
-        let top_quiet = h.saturating_sub(rows + 3).clamp(1, 4);
+        let top_quiet = ((h - rows) / 2).max(1);
         let y_qr = rect.y + top_quiet;
-        let y_quiet_bottom = y_qr + rows;
-        let y_info = y_quiet_bottom + 1;
-        let y_buttons = y_info + 1;
-        let w = rect.width as usize;
-        // Fill explicit quiet rows (in case a previous frame drew here).
-        for yy in 0..top_quiet {
-            frame.render_widget(Paragraph::new(Line::styled(" ".repeat(w), white_bg)), Rect::new(rect.x, rect.y + yy, rect.width, 1));
-        }
-        frame.render_widget(Paragraph::new(Line::styled(" ".repeat(w), white_bg)), Rect::new(rect.x, y_quiet_bottom, rect.width, 1));
         draw_qr_rows(frame, rect.x, y_qr, rect.width, rows, matrix, w_px);
-        // Info line on white: error in red, otherwise title + status in dark ink.
-        let info_line = if let Some(err) = &st.error {
-            format!("⚠ {err}")
-        } else {
-            let info = st.info.clone().unwrap_or_else(|| "打开酷狗 App 扫一扫并确认登录".into());
-            format!("{title} · {info}")
-        };
-        let info_style = if st.error.is_some() {
-            Style::default().fg(Color::Rgb(176, 24, 24)).bg(Color::Rgb(255, 255, 255)).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(ink).bg(Color::Rgb(255, 255, 255)).add_modifier(Modifier::BOLD)
-        };
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info_line, w), info_style)).style(white_bg), Rect::new(rect.x, y_info, rect.width, 1));
-        if y_buttons < rect.y + rect.height {
-            let mut b = LineBuild::new(rect.x, y_buttons, rect.width);
-            let quiet_btn = Style::default().fg(ink).bg(Color::Rgb(232, 232, 232));
-            b.click(" Enter 立即检查 ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_qr_confirm".into()));
-            b.plain("  ", white_bg);
-            b.click(" R 刷新二维码 ", quiet_btn, app, HitAction::OverlayButton("login_qr_regen".into()));
-            b.plain("  ", white_bg);
-            b.click(" 关闭 (Esc) ", quiet_btn, app, HitAction::OverlayButton("login_close".into()));
-            frame.render_widget(Paragraph::new(b.line()).style(white_bg), Rect::new(rect.x, y_buttons, rect.width, 1));
+
+        let lead = (rect.width as usize).saturating_sub(w_px) / 2;
+        let text_x = rect.x + (lead + w_px + 4) as u16;
+        let avail_w = (rect.x + rect.width).saturating_sub(text_x) as usize;
+        if avail_w >= 6 {
+            let y_start = rect.y + top_quiet + (rows / 2).saturating_sub(4);
+            let mut lines: Vec<(String, Style)> = Vec::new();
+            if let Some(err) = &st.error {
+                let red = Color::Rgb(176, 24, 24);
+                lines.push(("⚠ 提示".to_string(), Style::default().fg(red).bg(Color::Rgb(255, 255, 255)).add_modifier(Modifier::BOLD)));
+                for l in wrap_display(err, avail_w).into_iter().take(6) {
+                    lines.push((l, Style::default().fg(red).bg(Color::Rgb(255, 255, 255))));
+                }
+            } else {
+                let info = st.info.clone().unwrap_or_else(|| "打开酷狗 App 扫一扫并确认登录".into());
+                lines.push(("酷狗扫码登录".to_string(), Style::default().fg(ink).bg(Color::Rgb(255, 255, 255)).add_modifier(Modifier::BOLD)));
+                lines.push((String::new(), white_bg));
+                // Drop the keyboard hints in parentheses; the bottom bar already
+                // shows them, keeping the narrow side column readable.
+                let short = info.split('（').next().unwrap_or(&info).trim().to_string();
+                for l in wrap_display(&short, avail_w).into_iter().take(6) {
+                    lines.push((l, Style::default().fg(ink).bg(Color::Rgb(255, 255, 255))));
+                }
+            }
+            for (i, (text, style)) in lines.iter().enumerate() {
+                let y = y_start + i as u16;
+                if y >= rect.y + rect.height {
+                    break;
+                }
+                frame.render_widget(
+                    Paragraph::new(Line::styled(truncate_display(text, avail_w), *style)).style(white_bg),
+                    Rect::new(text_x, y, avail_w as u16, 1),
+                );
+            }
         }
         return;
     }

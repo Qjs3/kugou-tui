@@ -4,6 +4,7 @@
 use chrono::TimeZone;
 
 use crate::app::*;
+use crate::config::ProviderKind;
 use crate::cover::effective_protocol;
 use crate::domain::*;
 use crate::social;
@@ -137,7 +138,7 @@ impl App {
         if self.songs.is_empty() {
             rows.push(PageRow::header("在线模式 · 酷狗音乐"));
             rows.push(PageRow::header("按 / 搜索线上歌曲：输入歌名 / 歌手 / 专辑关键词，Enter 搜索，再 Enter 播放"));
-            rows.push(PageRow::header("登录：按 9 进入账号页 → 登录 → 酷狗 App 扫码（真实二维码，自动轮询）"));
+            rows.push(PageRow::header("登录：按 0 直接显示酷狗登录二维码 → 打开酷狗 App 扫一扫并确认（或 9 进入账号页）"));
             rows.push(PageRow::header("提示：VIP / 付费歌曲需要登录并具备相应权益；每日 VIP 可在账号页领取"));
             rows.push(PageRow::header("社区（C）、分类浏览（B）等本地页面仍可使用；在线歌单/榜单接口可按需扩展"));
             return rows;
@@ -711,22 +712,39 @@ impl App {
             }
         )));
         rows.push(PageRow::header("登录入口与账号中心"));
+        let real = self.cfg.provider.kind == ProviderKind::Kugou;
         rows.push(PageRow::selectable(
             RowKind::Account("login".into()),
-            if self.auth.user.is_some() { "👤 个人资料 / 切换账号（扫码 · 手机号 · 邮箱）" } else { "👤 登录（扫码 · 手机号 · 邮箱）" },
-            "离线 Mock 登录流（伪二维码 / 验证码 123456 / 邮箱+密码）；真实酷狗会话仍可用 kugou_session.json 导入",
+            if self.auth.user.is_some() {
+                if real { "👤 个人资料 / 切换账号（酷狗 App 扫码）" } else { "👤 个人资料 / 切换账号（扫码 · 手机号 · 邮箱）" }
+            } else if real {
+                "👤 登录 / 注册（酷狗 App 扫码，真实）"
+            } else {
+                "👤 登录（扫码 · 手机号 · 邮箱）"
+            },
+            if real {
+                "真实酷狗扫码登录（也可直接按 0）：终端显示真二维码，酷狗 App 扫一扫并确认"
+            } else {
+                "离线 Mock 登录流（伪二维码 / 验证码 123456 / 邮箱+密码）；真实酷狗会话仍可用 kugou_session.json 导入"
+            },
             "Enter".to_string(),
         ));
-        rows.push(PageRow::selectable(
-            RowKind::Account("mock_login".into()),
-            if self.mock_logged_in { "退出演示账号（Mock）" } else { "一键登录演示账号（Mock）" },
-            "离线演示：登录后触发自动领取每日 VIP；不访问真实酷狗账号",
-            "Enter".to_string(),
-        ));
+        if !real {
+            rows.push(PageRow::selectable(
+                RowKind::Account("mock_login".into()),
+                if self.mock_logged_in { "退出演示账号（Mock）" } else { "一键登录演示账号（Mock）" },
+                "离线演示：登录后触发自动领取每日 VIP；不访问真实酷狗账号",
+                "Enter".to_string(),
+            ));
+        }
         rows.push(PageRow::selectable(
             RowKind::Account("login_qr".into()),
-            "扫码登录（酷狗 / 微信）",
-            "打开登录弹层并直达扫码：绘制终端二维码（演示为伪二维码），Enter 模拟扫码确认",
+            "扫码登录（酷狗 App 扫一扫）",
+            if real {
+                "打开真实扫码登录：终端显示可扫描二维码，每 2 秒自动检查；也可直接按 0"
+            } else {
+                "打开登录弹层并直达扫码：绘制终端二维码（演示为伪二维码），Enter 模拟扫码确认"
+            },
             "→".to_string(),
         ));
         rows.push(PageRow::selectable(

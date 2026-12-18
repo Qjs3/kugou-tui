@@ -23,7 +23,7 @@ cargo run --release -- --audio mock
 KGM_MPV_AO=null cargo run --release -- --audio mpv
 
 # 3.5) 在线模式（真实酷狗扫码登录 + 在线搜索/播放/歌词/封面）
-#     启动后按 9 打开账号页 → Enter → 选择「酷狗 App 扫码登录（真实）」→ 用酷狗 App 扫一扫
+#     启动后按 0 直接显示酷狗登录二维码（或 9 进入账号页 → 登录）→ 用酷狗 App 扫一扫
 cargo run --release -- --provider kugou
 # 或直接运行已构建的二进制
 ./target/release/kgm --provider kugou
@@ -53,7 +53,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 4. `V` 开可视化（Mock 后端）、`T` 切译文、`←/→` 5 秒、`Shift+←/→` 30 秒、`J/K` 手动滚歌词（暂停跟随，`R` 恢复）、鼠标点歌词跳转。
 5. `A` 加入歌单（弹层里 Space 勾选、Tab 到「确认加入」、Enter；也可以新建歌单并同时加入），`F` 红心，`Q` 队列抽屉。
 6. `9` 打开账号页 → `Enter`「登录演示账号（Mock）」→ 自动走一遍 e-cells 每日 VIP 领取流程（查记录 → 领取 → 等待 1s → 升级概念版 VIP），状态持久化 + 当日去重。
-7. 在线模式（`--provider kugou`）：按 `/` 搜索任意在线歌曲 → `Enter` 播放；按 `9` → `Enter` → 第一项「酷狗 App 扫码登录（真实）」→ 终端显示真二维码（半块字符渲染，80×24 也可完整显示）→ 打开酷狗 App「扫一扫」并确认 → 每 2 秒自动检查，成功自动关闭弹层并保存会话；过期按 `R` 刷新。
+7. 在线模式（`--provider kugou`）：按 `/` 搜索任意在线歌曲 → `Enter` 播放；按 `0` 直接显示酷狗登录二维码（已登录时打开个人资料；也可 `9` 进账号页选「登录」或「扫码登录」）→ 终端显示真二维码（半块字符渲染，80×24 也可完整显示）→ 打开酷狗 App「扫一扫」并确认 → 每 2 秒自动检查，成功自动关闭弹层并保存会话；过期按 `R` 刷新。
 
 ---
 
@@ -103,7 +103,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 - **分类浏览 / 推荐首页 / 新专辑 / 相似推荐 / 标签排序（P1）**：新增 `Browse` 页（侧边栏「分类浏览」或 `B`）：标签筛选行按 `Enter` 在「全部 → 各标签」间循环，排序行按 `Enter` 在 默认/标题/时长/歌手 间循环，歌曲行播放；首页新增「新专辑」「相似推荐」（共享标签 ×2、同歌手 ×3、同专辑 ×1 打分取前 4）与「探索 → 分类浏览」入口。测试覆盖标签循环与过滤、四种排序、首页新区块、相似度约束，以及搜索框内输入 `b` 不误触页面切换。
 - **音质热切换 / 预加载（P1 完善）**：设置页「音质」切换后立即在当前进度重新解析并加载当前歌曲（不新增最近播放记录，暂停状态保持暂停）；MockProvider 音源解析与音频缓存物化继续复用，新增下一首预加载。
 - **后台控制接口（P1）**：新增 `src/media_controls.rs`：`MediaControls` trait（`update_now_playing`、`poll_commands`、`backend_name`）、`MediaCommand`、默认 `NoopMediaControls`（终端下直接省略）与测试/参考适配器 `RecordingMediaControls`；桌面端可据此接入 MPRIS / Windows SMTC / macOS Now Playing，不影响 `Player` 核心。
-- **在线模式（真实酷狗）**：`--provider kugou` 下账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 生成 37×37 二维码矩阵，用 Unicode 半块字符 + 白色静区在终端渲染（80×24 紧凑白底面板，≥27 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。未登录也可播放部分免费歌曲；VIP/付费歌曲返回明确的受限/未登录提示并自动跳过。其余外部依赖（真实短信/邮箱登录、在线歌单/专辑/歌手/榜单/首页、公共线上社区、MPRIS D-Bus、真实账号下的 VIP 领取实测）仍未完成，见第 6 节。
+- **在线模式（真实酷狗）**：`--provider kugou` 下账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 尽量生成最小二维码矩阵（37×37 或 41×41），用 Unicode 半块字符 + 白色静区在终端渲染（80×24 使用全宽白底紧凑面板并把状态显示在右侧静区之外，≥30 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。未登录也可播放部分免费歌曲；VIP/付费歌曲返回明确的受限/未登录提示并自动跳过。其余外部依赖（真实短信/邮箱登录、在线歌单/专辑/歌手/榜单/首页、公共线上社区、MPRIS D-Bus、真实账号下的 VIP 领取实测）仍未完成，见第 6 节。
 
 P2 中依赖远端服务的部分（真实托管云同步/线上评论关注）需要外部接口与授权，当前以上述本地实现 + 接口预留交付。
 
@@ -253,7 +253,7 @@ kugou-tui/
 | `z` / `Shift+Z` | 目标歌曲加入队列末尾 / 下一首播放；鼠标右键歌曲行 = 加入队列末尾 |
 | `D` / `Shift+D` | 下载选中/当前歌曲（当前音质）；下载页（`6`）`Enter` 播放/恢复/重试、`C` 暂停/继续、`X`/`Delete` 删除 |
 | `B` / `C` | `B` 分类浏览（标签/排序）；`C` 社区（评论/分享/关注），社区页 `N` 写评论、`S` 分享、`X`/`Delete` 删除自己的评论 |
-| 账号页（`9`） | 登录弹层（扫码 / 手机号 / 邮箱）、个人资料、云同步、社区入口；演示验证码 `123456`，扫码 `Enter` 模拟确认 |
+| 账号 / 登录（`9` / `0`） | `9` 进入账号页（登录弹层、个人资料、云同步、社区入口）；`0` 直接打开登录，未登录时直达扫码：Mock 模式为伪二维码（`Enter` 模拟确认、验证码 `123456`），`--provider kugou` 为真实酷狗 App 扫码登录（每 2 秒自动轮询，`Enter` 立即检查，`R` 刷新，`Esc` 关闭） |
 | `T` / `V` / `Q` | 双语歌词开关 / 可视化开关 / 队列抽屉 |
 | 正在播放：滚轮或上下导航键 | 手动滚动歌词（暂停跟随并在右栏顶部显示「已暂停跟随 · 按 R 或点击恢复」）；`R` 或点击提示恢复跟随；点击居中歌词行跳到该句并恢复跟随 |
 | 正在播放：点击/拖动底部进度条 | 跳转到对应时间；悬停时滑块变为 `◉` 且已播放粗线/未播放细线提亮；返回用 `Tab` / `Esc` |
@@ -342,7 +342,8 @@ SQLite（`$data_dir/data.db`，WAL，`PRAGMA user_version = 1`）：
 ```bash
 # 推荐：直接运行在线模式，在程序内扫码登录（自动写入会话文件）
 ./target/release/kgm --provider kugou
-#   按 9 → Enter → 选择第一项「酷狗 App 扫码登录（真实）」→ 酷狗 App 扫一扫并确认
+#   按 0（未登录时直接显示真实登录二维码；或 9 进入账号页 → 选中「登录」/「扫码登录」→ Enter）
+#   → 打开酷狗 App 扫一扫并确认
 
 # 也可以手动提供已有会话（权限 600；会话文件位置：
 # provider.kugou_session_file → $KUGOU_SESSION_FILE → <data_dir>/kugou_session.json）
@@ -357,7 +358,7 @@ KUGOU_USERID=... KUGOU_TOKEN=... KUGOU_DFID=... ./target/release/kgm --provider 
 
 ### 在线模式使用说明（真实酷狗）
 
-- **扫码登录**：账号页（`9`）→ `Enter` → 第一项「酷狗 App 扫码登录（真实）」。弹层会显示真实登录二维码（37×37 模块，按 Unicode 半块字符渲染，白底黑块并带白色静区；80×24 终端使用紧凑白底面板，终端高度不足 22 行时会提示最大化终端）。
+- **扫码登录**：按 `0` 直接弹出真实登录二维码（已登录时会打开个人资料；也可按 `9` 进账号页，选「登录 / 注册」→ Enter → 第一项「酷狗 App 扫码登录（真实）」）。弹层会显示真实登录二维码（37×37 或 41×41 模块，按 Unicode 半块字符渲染，白底黑块并带白色静区；80×24 终端使用全宽白底紧凑面板，二维码右侧留出 ≥4 列静区后显示扫码状态，终端更矮时会提示最大化终端）。
   - 打开手机酷狗 App「扫一扫」扫描并确认；程序每 2 秒自动查询状态：等待扫码 / 已扫码待确认 / 登录成功 / 已过期。
   - `Enter` 立即检查，`R` 重新生成二维码，`Esc` 关闭；登录成功后自动关闭弹层，提示「酷狗扫码登录成功：昵称」，会话写入 `kugou_session.json`（0600）并触发每日 VIP 自动领取。
   - 也可以在登录前先按 `/` 搜索并播放部分免费歌曲（匿名会话）；需要登录后才能播放的 VIP/付费歌曲会提示受限/未登录并自动跳过。
