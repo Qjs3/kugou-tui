@@ -233,8 +233,12 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
                     // Opening/closing/switching an overlay (or changing the dynamic
                     // MD3 palette) redraws every cell from scratch, avoiding stale
                     // box edges when CJK wide characters from the underlying page
-                    // are replaced.
+                    // are replaced. A full clear also wipes Kitty images, so force
+                    // the compositor to re-send every placement even when a cover's
+                    // key/geometry is unchanged (e.g. previewing a song then
+                    // playing that same song).
                     let _ = force_full_repaint(&mut terminal);
+                    force_cover_reemit = true;
                 }
                 terminal.draw(|frame| crate::ui::render(frame, &mut app)).map_err(|e| format!("绘制失败: {e}"))?;
                 if force_cover_reemit {
