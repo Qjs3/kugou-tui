@@ -180,13 +180,6 @@ fn overlay_chips(app: &App) -> Vec<(String, String)> {
             chip("Enter", "保存"),
             chip("Esc", "取消"),
         ],
-        Overlay::CommentEditor(_) => vec![
-            chip("输入", "评论内容"),
-            chip("Ctrl+U", "清空"),
-            chip("Enter", "发表评论"),
-            chip("Esc", "取消"),
-        ],
-        Overlay::Share(_) => vec![chip("Enter", "复制文案（OSC52）"), chip("Esc", "关闭")],
         Overlay::SettingChoice(_) => vec![
             chip(v, "选择"),
             chip("Enter / 点击", "应用选项"),
@@ -374,14 +367,6 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
             chip("C", "单项暂停/继续"),
             chip("X / Del", "删除"),
             chip("Esc", "返回"),
-        ],
-        Route::Community => vec![
-            chip(v, "选择"),
-            chip("Enter", "评论/分享/关注/点赞"),
-            chip("N", "写评论"),
-            chip("S", "分享"),
-            chip("X / Del", "删除自己的评论"),
-            chip(h, "切页签"),
         ],
         Route::Browse => vec![
             chip(v, "选择"),

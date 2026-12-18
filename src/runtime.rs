@@ -58,8 +58,6 @@ fn overlay_signature(app: &App) -> u16 {
             crate::app::LoginStage::Email => 9,
             crate::app::LoginStage::Profile => 10,
         },
-        Some(Overlay::CommentEditor(_)) => 14,
-        Some(Overlay::Share(_)) => 15,
         Some(Overlay::SettingInput(_)) => 16,
         Some(Overlay::SettingChoice(_)) => 17,
     }
@@ -247,19 +245,10 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
                         let _ = backend.flush();
                     }
                 }
-                let desired = app.cover_plan.clone();
-                if let Some(bytes) = compositor.sync(desired.as_ref()) {
+                let desired = app.cover_plans.clone();
+                if let Some(bytes) = compositor.sync(&desired) {
                     let backend = terminal.backend_mut();
                     let _ = backend.write_all(&bytes);
-                    let _ = backend.flush();
-                }
-                // OSC52 clipboard writes are emitted right after the frame (never through ratatui).
-                if let Some(text) = app.pending_osc52.take() {
-                    use base64::Engine;
-                    let payload = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-                    let seq = format!("\x1b]52;c;{payload}\x07");
-                    let backend = terminal.backend_mut();
-                    let _ = backend.write_all(seq.as_bytes());
                     let _ = backend.flush();
                 }
                 app.dirty = false;

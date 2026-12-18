@@ -21,7 +21,6 @@ pub mod media_controls;
 pub mod player;
 pub mod providers;
 pub mod runtime;
-pub mod social;
 pub mod storage;
 pub mod sync;
 pub mod theme;

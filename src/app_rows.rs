@@ -6,7 +6,6 @@ use chrono::TimeZone;
 use crate::app::*;
 use crate::config::ProviderKind;
 use crate::domain::*;
-use crate::social;
 
 impl App {
     // -----------------------------------------------------------------------
@@ -17,7 +16,6 @@ impl App {
         let mut out = vec![
             SidebarEntry { kind: SidebarKind::Nav(Route::Home), icon: "◆", label: "发现 / 首页".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Search), icon: "⌕", label: "搜索".into(), header: false, local_playlist: false },
-            SidebarEntry { kind: SidebarKind::Nav(Route::Community), icon: "💬", label: "社区 / 评论".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Recent), icon: "◷", label: "最近播放".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Favorites), icon: "♥", label: "我的收藏".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Downloads), icon: "↓", label: "下载管理".into(), header: false, local_playlist: false },
@@ -496,60 +494,6 @@ impl App {
         rows
     }
 
-    pub fn community_rows(&self) -> Vec<PageRow> {
-        let Some(song_id) = self.player.current_song_id() else {
-            return vec![
-                PageRow::header("社区 · 评论与分享"),
-                PageRow::header("当前没有正在播放的歌曲"),
-                PageRow::header("先播放或选中一首歌，再回到这里发表评论、点赞、关注歌手与分享"),
-            ];
-        };
-        let Some(song) = self.songs.get(song_id) else {
-            return vec![PageRow::header("社区 · 歌曲信息缺失")];
-        };
-        let artist_id = song.artist_ids.first().cloned();
-        let artist_name = artist_id.as_ref().and_then(|id| self.artists.get(id)).map(|a| a.name.clone()).unwrap_or_else(|| "未知歌手".into());
-        let following = artist_id.as_ref().map(|id| self.social.is_following(id)).unwrap_or(false);
-        let mut rows = Vec::new();
-        rows.push(PageRow::header(format!("社区 · 《{}》— {}", song.title, artist_name)));
-        rows.push(PageRow::selectable(
-            RowKind::Community("comment".into()),
-            "✍  发表评论",
-            format!("当前身份：{} · 评论保存在本地社区数据，可同步", self.auth.user.as_ref().map(|u| u.nickname.clone()).unwrap_or_else(|| "我（未登录）".into())),
-            "Enter".to_string(),
-        ));
-        rows.push(PageRow::selectable(
-            RowKind::Community("share".into()),
-            "↗  分享当前歌曲",
-            "生成分享文案（歌名/歌手/专辑/当前歌词/标签/链接）；Enter 后可用 OSC52 复制到剪贴板",
-            "Enter".to_string(),
-        ));
-        rows.push(PageRow::selectable(
-            RowKind::Community("follow".into()),
-            if following { format!("✓ 已关注歌手：{artist_name}") } else { format!("＋ 关注歌手：{artist_name}") },
-            "Enter 关注 / 取消关注（保存在本地社交状态）",
-            if following { "已关注" } else { "关注" }.to_string(),
-        ));
-        let comments = social::comments_for(&self.social, song);
-        rows.push(PageRow::header(format!("评论（{}）· Enter 点赞 · X/Delete 删除自己的评论", comments.len())));
-        for c in &comments {
-            let liked = self.social.is_liked(&c.id);
-            let when = chrono::Local
-                .timestamp_opt(c.created_at, 0)
-                .single()
-                .map(|d| d.format("%m-%d %H:%M").to_string())
-                .unwrap_or_default();
-            let tag = if c.is_mine { "我" } else { "听众" };
-            rows.push(PageRow::selectable(
-                RowKind::Comment(c.id.clone()),
-                format!("{}：{}", c.author, c.text),
-                format!("{when} · {tag}{}", if c.is_seed { " · 演示评论" } else { "" }),
-                format!("{} {}", if liked { "♥" } else { "♡" }, social::likes_for(&self.social, c)),
-            ));
-        }
-        rows
-    }
-
     pub fn settings_rows(&self) -> Vec<PageRow> {
         let mut rows = Vec::new();
         let text_or = |v: &str, fallback: &str| -> String {
@@ -905,13 +849,7 @@ impl App {
             if real { "真实酷狗邮箱登录暂未启用，请使用酷狗 App 扫码登录" } else { "打开登录弹层并直达邮箱 + 密码登录（至少 4 位密码）" },
             "→".to_string(),
         ));
-        rows.push(PageRow::header("社交与云同步（P2）"));
-        rows.push(PageRow::selectable(
-            RowKind::Account("community".into()),
-            "💬 社区 / 评论 / 分享 / 关注",
-            format!("正在关注 {} 位歌手 · 我的评论 {} 条 · 也可按 C 进入", self.social.following.len(), self.social.user_comments.len()),
-            "→".to_string(),
-        ));
+        rows.push(PageRow::header("云同步（P2）"));
         let last_sync = self
             .last_sync_at
             .and_then(|t| chrono::Local.timestamp_opt(t, 0).single())
@@ -1065,7 +1003,6 @@ impl App {
             Route::Recent => self.recent_rows(),
             Route::Favorites => self.favorites_rows(),
             Route::Downloads => self.downloads_rows(),
-            Route::Community => self.community_rows(),
             Route::Browse => self.browse_rows(),
             Route::Queue => self.queue_rows(),
             Route::Settings => self.settings_rows(),
@@ -1088,7 +1025,6 @@ impl App {
             Route::Settings => self.settings,
             Route::Account => self.account,
             Route::Downloads => self.downloads_page,
-            Route::Community => self.community,
             Route::Browse => self.browse,
             Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => self.detail,
             Route::NowPlaying => ListState::default(),
@@ -1184,19 +1120,6 @@ impl App {
                         }
                     }
                 }
-                false
-            }
-            RowKind::Community(id) => {
-                match id.as_str() {
-                    "comment" => self.open_comment_editor(),
-                    "share" => self.open_share(),
-                    "follow" => self.toggle_follow_target_artist(),
-                    _ => {}
-                }
-                false
-            }
-            RowKind::Comment(id) => {
-                self.toggle_like_comment(&id);
                 false
             }
             RowKind::Browse(id) => {
@@ -1394,7 +1317,6 @@ impl App {
                 self.open_login_overlay();
                 self.login_menu_select(2);
             }
-            "community" => self.navigate(Route::Community),
             "sync" => self.sync_now(),
             "identity" => {
                 self.toast(format!("{} · 去重键：{}", self.vip_identity_label(), self.vip_persisted.last_run_key.clone().unwrap_or_else(|| "尚未成功领取".into())), false);
@@ -1426,7 +1348,6 @@ impl App {
             Route::Settings => self.settings = clamped,
             Route::Account => self.account = clamped,
             Route::Downloads => self.downloads_page = clamped,
-            Route::Community => self.community = clamped,
             Route::Browse => self.browse = clamped,
             Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => self.detail = clamped,
             Route::Search | Route::NowPlaying => {}

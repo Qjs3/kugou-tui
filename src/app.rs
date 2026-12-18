@@ -26,7 +26,6 @@ use crate::providers::kugou::{KugouAuthBackend, KugouSession, KugouVipApi};
 use crate::providers::MusicProvider;
 use crate::storage::{now_ts, LibraryStore, SqliteStorage};
 use crate::theme::{Rgb, Theme, ThemeCache};
-use crate::social::SocialState;
 use crate::sync::{merge_snapshot, snapshot_from, SyncSnapshot};
 use crate::vip::{apply_result, identity_from_parts, perform_claim, should_auto_run, status_text, today_local, MockVipApi};
 
@@ -74,7 +73,6 @@ pub enum Route {
     Queue,
     Settings,
     Account,
-    Community,
     Browse,
     Playlist(String),
     Album(String),
@@ -94,7 +92,6 @@ impl Route {
             Route::Queue => "播放队列".into(),
             Route::Settings => "设置".into(),
             Route::Account => "账号与每日 VIP".into(),
-            Route::Community => "社区 · 评论与分享".into(),
             Route::Browse => "分类浏览".into(),
             Route::Playlist(id) => format!("歌单 · {id}"),
             Route::Album(id) => format!("专辑 · {id}"),
@@ -197,8 +194,6 @@ pub enum RowKind {
     Setting(String),
     Account(String),
     Download(String),
-    Community(String),
-    Comment(String),
     Browse(String),
 }
 
@@ -253,8 +248,6 @@ pub enum Overlay {
     PlaylistEditor(PlaylistEditorState),
     Queue(QueueDrawerState),
     Login(LoginState),
-    CommentEditor(CommentEditorState),
-    Share(ShareState),
     SettingInput(SettingInputState),
     SettingChoice(SettingChoiceState),
 }
@@ -361,20 +354,6 @@ pub struct SettingInputState {
     pub value: String,
     pub cursor: usize,
     pub secret: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct CommentEditorState {
-    pub song_id: String,
-    pub text: String,
-    pub cursor: usize,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ShareState {
-    pub song_id: String,
-    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -571,6 +550,22 @@ pub enum ResolvedAudio {
 // App
 // ---------------------------------------------------------------------------
 
+/// Fetch a cover through the persistent disk cache first, then the provider.
+/// Successful provider images are normalized by `decode_cover` and cached as PNG.
+fn fetch_cover_cached(provider: &Arc<dyn MusicProvider>, cache_dir: &Path, reference: &str) -> Result<DecodedCover, String> {
+    if let Some(bytes) = crate::cover::load_cached_cover(cache_dir, reference) {
+        if let Ok(cover) = decode_cover(reference, bytes) {
+            return Ok(cover);
+        }
+    }
+    let img = provider.cover(reference).map_err(|e| e.to_string())?;
+    let cover = decode_cover(reference, img.bytes)?;
+    if let Err(e) = crate::cover::store_cached_cover(cache_dir, reference, &cover.png) {
+        tracing::warn!("store cover cache failed: {e}");
+    }
+    Ok(cover)
+}
+
 pub struct App {
     pub cfg: Config,
     pub paths: Paths,
@@ -601,11 +596,9 @@ pub struct App {
     pub download_dir: PathBuf,
     pub preload_inflight: HashSet<String>,
 
-    // P1/P2: auth, social, sync, discovery
+    // P1/P2: auth, sync, discovery
     pub auth: AuthState,
     pub auth_backend: Arc<dyn AuthBackend>,
-    pub social: SocialState,
-    pub pending_osc52: Option<String>,
     pub last_sync_at: Option<i64>,
     pub last_sync_msg: Option<String>,
     pub browse_tag: Option<String>,
@@ -635,7 +628,6 @@ pub struct App {
     pub detail: ListState,
     pub detail_key: String,
     pub selection: SelectionState,
-    pub community: ListState,
     pub browse: ListState,
     pub downloads_page: ListState,
     pub search: SearchState,
@@ -653,10 +645,17 @@ pub struct App {
     pub cover_pending: Option<String>,
     pub cover_error: Option<String>,
     pub cover_cache: HashMap<String, Arc<DecodedCover>>,
+    /// Preview state for the sidebar cover (hovered or keyboard-highlighted
+    /// song): loaded independently so previewing never changes the theme.
+    pub preview_song_id: Option<String>,
+    pub preview_cover_ref: Option<String>,
+    pub preview_cover_loaded: Option<Arc<DecodedCover>>,
+    pub preview_cover_pending: Option<String>,
+    pub preview_cover_failed: Option<String>,
     pub cover_protocol: EffectiveCover,
     pub kitty_env: bool,
     pub truecolor: bool,
-    pub cover_plan: Option<KittyPlacement>,
+    pub cover_plans: Vec<KittyPlacement>,
     pub viz_bands: Vec<f32>,
     pub viz_supported: bool,
     pub dragging_progress: bool,
@@ -749,15 +748,9 @@ impl App {
             }
         }
 
-        // P1/P2 account / social / sync state (stored as JSON in meta)
+        // P1/P2 account / sync state (stored as JSON in meta)
         let auth: AuthState = store
             .get_meta("auth_state")
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        let social: SocialState = store
-            .get_meta("social_state")
             .ok()
             .flatten()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -854,8 +847,6 @@ impl App {
             preload_inflight: HashSet::new(),
             auth,
             auth_backend,
-            social,
-            pending_osc52: None,
             last_sync_at,
             last_sync_msg,
             browse_tag: None,
@@ -881,7 +872,6 @@ impl App {
             detail: ListState::default(),
             detail_key: String::new(),
             selection: SelectionState::default(),
-            community: ListState::default(),
             browse: ListState::default(),
             downloads_page: ListState::default(),
             search: SearchState::default(),
@@ -897,10 +887,15 @@ impl App {
             cover_pending: None,
             cover_error: None,
             cover_cache: HashMap::new(),
+            preview_song_id: None,
+            preview_cover_ref: None,
+            preview_cover_loaded: None,
+            preview_cover_pending: None,
+            preview_cover_failed: None,
             cover_protocol,
             kitty_env,
             truecolor,
-            cover_plan: None,
+            cover_plans: Vec::new(),
             viz_bands: vec![0.0; 24],
             viz_supported,
             dragging_progress: false,
@@ -964,6 +959,7 @@ impl App {
             app.toast(notice, false);
         }
         app.maybe_auto_vip();
+        app.refresh_sidebar_preview();
         app.dirty = true;
         app
     }
@@ -1094,14 +1090,10 @@ impl App {
         }
         match &self.route {
             Route::Search => {
-                // Only capture typing when the content pane already owns focus.
-                // Switching page tabs from the sidebar keeps the sidebar focused.
-                if self.focus == FocusPane::Content {
-                    self.search.editing = true;
-                    self.search.cursor = self.search.input.chars().count();
-                } else {
-                    self.search.editing = false;
-                }
+                // Navigating to the Search page never focuses the input box by
+                // default (prevents accidental typing); press / or click the
+                // search field to start editing.
+                self.search.editing = false;
             }
             Route::Playlist(id) | Route::Album(id) | Route::Artist(id) => {
                 let key = format!("{:?}", self.route);
@@ -1138,7 +1130,6 @@ impl App {
                 clamp_list(&mut self.queue_page, &rows);
             }
             Route::Downloads => self.downloads_page = ListState::default(),
-            Route::Community => self.community = ListState::default(),
             Route::Browse => self.browse = ListState::default(),
             Route::NowPlaying => {}
         }
@@ -1380,6 +1371,7 @@ impl App {
         if !matches!(msg, Msg::Mouse(_)) {
             self.dirty = true;
         }
+        let is_spectrum = matches!(&msg, Msg::Audio(AudioEvent::Spectrum(_)));
         match msg {
             Msg::Key(key) => self.on_key(key),
             Msg::Mouse(mouse) => self.on_mouse(mouse),
@@ -1399,6 +1391,9 @@ impl App {
             Msg::VipDone { identity, today, result, mock_records } => self.on_vip_done(identity, today, result, mock_records),
             Msg::CloudSyncDone(res) => self.on_cloud_sync_done(res),
             Msg::CloudOpDone(out) => self.on_cloud_op_done(out),
+        }
+        if !is_spectrum {
+            self.refresh_sidebar_preview();
         }
     }
 
@@ -1969,41 +1964,173 @@ impl App {
         self.cover_error = None;
         let provider = self.provider.clone();
         let tx = self.msg_tx.clone();
+        let cache_dir = self.paths.cache_dir.clone();
         thread::spawn(move || {
             let key = reference.clone();
-            let result = match provider.cover(&reference) {
-                Ok(img) => decode_cover(&key, img.bytes),
-                Err(e) => Err(e.to_string()),
-            };
+            let result = fetch_cover_cached(&provider, &cache_dir, &reference);
             let _ = tx.send(Msg::CoverDone { key, result });
         });
     }
 
     fn on_cover_done(&mut self, key: String, result: Result<DecodedCover, String>) {
-        if self.cover_pending.as_deref() != Some(key.as_str()) {
+        let is_current = self.cover_pending.as_deref() == Some(key.as_str());
+        let is_preview = self.preview_cover_pending.as_deref() == Some(key.as_str());
+        let is_preview_target = self.preview_cover_ref.as_deref() == Some(key.as_str());
+        if !is_current && !is_preview && !is_preview_target {
             return;
         }
-        self.cover_pending = None;
+        if is_current {
+            self.cover_pending = None;
+        }
+        if is_preview {
+            self.preview_cover_pending = None;
+        }
         match result {
             Ok(cover) => {
                 let accent = cover.accent;
                 let arc = Arc::new(cover);
                 self.cover_cache.insert(key.clone(), arc.clone());
-                self.cover_loaded = Some(arc);
-                self.cover_error = None;
-                if self.cfg.ui.theme_mode() == ThemeMode::Cover {
-                    self.apply_cover_theme(&key, accent);
+                if is_current {
+                    self.cover_loaded = Some(arc.clone());
+                    self.cover_error = None;
+                    if self.cfg.ui.theme_mode() == ThemeMode::Cover {
+                        self.apply_cover_theme(&key, accent);
+                    }
+                }
+                // Preview covers only update the sidebar image; they never touch
+                // `cover_loaded` or the theme, so hovering/selecting a row does
+                // not change colours until the song is actually played.
+                if is_preview_target && self.preview_song_id.as_deref() != self.player.current_song_id() {
+                    self.preview_cover_loaded = Some(arc);
                 }
             }
             Err(e) => {
-                tracing::warn!("cover failed: {e}");
-                self.cover_error = Some(e);
-                self.cover_loaded = None;
-                if self.cfg.ui.theme_mode() == ThemeMode::Cover {
-                    self.restore_last_cover_theme();
+                if is_current {
+                    tracing::warn!("cover failed: {e}");
+                    self.cover_error = Some(e);
+                    self.cover_loaded = None;
+                    if self.cfg.ui.theme_mode() == ThemeMode::Cover {
+                        self.restore_last_cover_theme();
+                    }
+                } else {
+                    tracing::debug!("preview cover failed: {e}");
+                    if is_preview_target {
+                        self.preview_cover_loaded = None;
+                        self.preview_cover_failed = Some(key.clone());
+                    }
                 }
             }
         }
+    }
+
+    fn row_song_id(&self, row: &PageRow) -> Option<String> {
+        match &row.kind {
+            RowKind::Song(id) => Some(id.clone()),
+            RowKind::LyricHit { song_id, .. } => Some(song_id.clone()),
+            RowKind::QueueItem(uid) => self
+                .player
+                .queue
+                .iter()
+                .find(|q| &q.uid == uid)
+                .map(|q| q.song_id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Which song's cover the sidebar should show right now: mouse-hovered song
+    /// row first, then keyboard-highlighted song row, else the playing song.
+    pub fn sidebar_preview_target_song(&self) -> Option<String> {
+        if self.overlay.is_some() {
+            return self.player.current_song_id().map(str::to_owned);
+        }
+        if let Some((col, row)) = self.pointer {
+            if let Some(region) = self
+                .hit_regions
+                .iter()
+                .rev()
+                .find(|r| mouse_inside(r.rect, col, row))
+            {
+                if let HitAction::PageRow(sel) = &region.action {
+                    let rows = self.current_rows();
+                    if let Some(idx) = selected_row_index(&rows, *sel) {
+                        if let Some(song_id) = self.row_song_id(&rows[idx]) {
+                            return Some(song_id);
+                        }
+                    }
+                }
+            }
+        }
+        if self.focus == FocusPane::Content && self.route != Route::NowPlaying {
+            if let Some(song_id) = self.song_id_at_selection_cursor() {
+                return Some(song_id);
+            }
+        }
+        self.player.current_song_id().map(str::to_owned)
+    }
+
+    /// Refresh the sidebar cover preview target and fetch its cover
+    /// asynchronously (into the cover cache) without touching the active theme.
+    pub fn refresh_sidebar_preview(&mut self) {
+        let target = self.sidebar_preview_target_song();
+        let current = self.player.current_song_id().map(str::to_owned);
+        if target.is_none() || target == current {
+            self.preview_song_id = target;
+            self.preview_cover_ref = self
+                .preview_song_id
+                .as_ref()
+                .and_then(|id| self.songs.get(id))
+                .and_then(|s| s.cover.clone());
+            self.preview_cover_loaded = None;
+            self.preview_cover_pending = None;
+            self.preview_cover_failed = None;
+            return;
+        }
+        let target_ref = target
+            .as_ref()
+            .and_then(|id| self.songs.get(id))
+            .and_then(|s| s.cover.clone());
+        let changed = self.preview_song_id != target || self.preview_cover_ref != target_ref;
+        self.preview_song_id = target;
+        if changed {
+            self.preview_cover_ref = target_ref.clone();
+            self.preview_cover_loaded = None;
+            self.preview_cover_pending = None;
+            self.preview_cover_failed = None;
+        }
+        let Some(reference) = target_ref else {
+            self.preview_cover_loaded = None;
+            self.preview_cover_pending = None;
+            return;
+        };
+        if let Some(hit) = self.cover_cache.get(&reference).cloned() {
+            self.preview_cover_loaded = Some(hit);
+            self.preview_cover_pending = None;
+            self.preview_cover_failed = None;
+            return;
+        }
+        if let Some(cur) = &self.cover_loaded {
+            if cur.key == reference {
+                self.preview_cover_loaded = Some(cur.clone());
+                self.preview_cover_pending = None;
+                return;
+            }
+        }
+        if self.preview_cover_failed.as_deref() == Some(reference.as_str()) {
+            return;
+        }
+        if self.preview_cover_pending.as_deref() == Some(reference.as_str()) {
+            return;
+        }
+        self.preview_cover_pending = Some(reference.clone());
+        self.preview_cover_loaded = None;
+        let provider = self.provider.clone();
+        let tx = self.msg_tx.clone();
+        let cache_dir = self.paths.cache_dir.clone();
+        thread::spawn(move || {
+            let key = reference.clone();
+            let result = fetch_cover_cached(&provider, &cache_dir, &reference);
+            let _ = tx.send(Msg::CoverDone { key, result });
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -2570,111 +2697,6 @@ impl App {
         }
     }
 
-    pub fn save_social(&mut self) {
-        match serde_json::to_string(&self.social) {
-            Ok(json) => {
-                if let Err(e) = self.store.set_meta("social_state", &json) {
-                    self.toast(format!("保存社区状态失败：{e}"), true);
-                }
-            }
-            Err(e) => self.toast(format!("保存社区状态失败：{e}"), true),
-        }
-    }
-
-    pub fn open_comment_editor(&mut self) {
-        let Some(song_id) = self.favorite_target() else {
-            self.toast("先播放或选中一首歌再发表评论", false);
-            return;
-        };
-        self.overlay = Some(Overlay::CommentEditor(CommentEditorState { song_id, text: String::new(), cursor: 0, error: None }));
-    }
-
-    pub fn submit_comment(&mut self) {
-        let Some(Overlay::CommentEditor(st)) = self.overlay.clone() else { return };
-        let text = st.text.trim().to_string();
-        if text.is_empty() {
-            if let Some(Overlay::CommentEditor(s)) = &mut self.overlay {
-                s.error = Some("评论内容不能为空".into());
-            }
-            return;
-        }
-        let author = self.auth.user.as_ref().map(|u| u.nickname.clone()).unwrap_or_else(|| "我".into());
-        self.social.add_comment(&st.song_id, &author, &text, now_ts());
-        self.save_social();
-        self.overlay = None;
-        self.toast("评论已发布（保存在本地社区数据中）", false);
-        self.clamp_current_selection();
-    }
-
-    pub fn share_text_for(&self, song_id: &str) -> String {
-        let song = self.songs.get(song_id);
-        let title = song.map(|s| s.title.clone()).unwrap_or_else(|| song_id.to_string());
-        let artist = song.map(|s| self.artist_names(s)).unwrap_or_default();
-        let album = song.map(|s| self.album_name(s)).unwrap_or_default();
-        let mut out = format!("正在听《{title}》— {artist}\n专辑：{album}");
-        if self.player.current_song_id() == Some(song_id) && self.lyric.status == LyricStatus::Ready {
-            if let Some(active) = self.lyric.doc.active_index(self.player.position_ms, self.cfg.lyrics.offset_ms) {
-                if let Some(line) = self.lyric.doc.lines.get(active) {
-                    out.push_str(&format!("\n「{}」", line.text));
-                }
-            }
-        }
-        if let Some(s) = song {
-            if !s.tags.is_empty() {
-                out.push_str(&format!("\n标签：{}", s.tags.join(" / ")));
-            }
-        }
-        out.push_str(&format!("\nkgm://song/{song_id}  #kgm 酷狗音乐概念版 TUI"));
-        out
-    }
-
-    pub fn open_share(&mut self) {
-        let Some(song_id) = self.favorite_target() else {
-            self.toast("先播放或选中一首歌再分享", false);
-            return;
-        };
-        let text = self.share_text_for(&song_id);
-        self.overlay = Some(Overlay::Share(ShareState { song_id, text }));
-    }
-
-    pub fn copy_share_to_clipboard(&mut self) {
-        let Some(Overlay::Share(st)) = self.overlay.clone() else { return };
-        self.pending_osc52 = Some(st.text);
-        self.overlay = None;
-        self.toast("分享文案已通过 OSC52 复制到终端剪贴板", false);
-    }
-
-    pub fn toggle_follow_target_artist(&mut self) {
-        let Some(song_id) = self.favorite_target() else {
-            self.toast("先播放或选中一首歌再关注歌手", false);
-            return;
-        };
-        let Some(artist_id) = self.songs.get(&song_id).and_then(|s| s.artist_ids.first().cloned()) else {
-            self.toast("这首歌没有歌手信息", false);
-            return;
-        };
-        let name = self.artists.get(&artist_id).map(|a| a.name.clone()).unwrap_or_else(|| artist_id.clone());
-        let now_following = self.social.toggle_follow(&artist_id);
-        self.save_social();
-        self.toast(if now_following { format!("已关注歌手：{name}") } else { format!("已取消关注：{name}") }, false);
-    }
-
-    pub fn toggle_like_comment(&mut self, comment_id: &str) {
-        let liked = self.social.toggle_like(comment_id);
-        self.save_social();
-        self.toast(if liked { "已点赞评论" } else { "已取消点赞" }, false);
-    }
-
-    pub fn delete_own_comment(&mut self, comment_id: &str) {
-        if self.social.delete_comment(comment_id) {
-            self.save_social();
-            self.clamp_current_selection();
-            self.toast("已删除自己的评论", false);
-        } else {
-            self.toast("只能删除自己发表的评论", false);
-        }
-    }
-
     /// Resolve custom HTTP sync endpoint/token from TUI config first, falling
     /// back to the historical KGM_SYNC_URL / KGM_SYNC_TOKEN environment vars.
     pub fn configured_sync_url(&self) -> String {
@@ -3000,11 +3022,10 @@ impl App {
             None
         };
         let mut merged_lib = self.library.clone();
-        let mut merged_social = self.social.clone();
         let now = now_ts();
         let stats_text = match &remote {
             Some(r) => {
-                let stats = merge_snapshot(&mut merged_lib, &mut merged_social, r);
+                let stats = merge_snapshot(&mut merged_lib, r);
                 stats.summary()
             }
             None => "首次同步：已创建云端快照".to_string(),
@@ -3015,8 +3036,6 @@ impl App {
             self.store.save_playlists(&merged_lib.playlists)?;
             self.store.save_recent(&merged_lib.recent)?;
             self.store.save_search_history(&merged_lib.search_history)?;
-            let social_json = serde_json::to_string(&merged_social).map_err(|e| e.to_string())?;
-            self.store.set_meta("social_state", &social_json)?;
             Ok(())
         })();
         if let Err(e) = save_result {
@@ -3024,8 +3043,7 @@ impl App {
             return;
         }
         self.library = merged_lib;
-        self.social = merged_social;
-        let snap = snapshot_from(&self.library, &self.social, now);
+        let snap = snapshot_from(&self.library, now);
         let target_label = if let Some(url) = &remote_url {
             if let Err(e) = crate::sync::http_put_snapshot(url, &token, &snap) {
                 self.toast(format!("上传远端同步快照失败（本机已合并）：{e}"), true);

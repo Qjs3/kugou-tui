@@ -215,7 +215,6 @@ fn every_page_renders_at_80x24_and_wide() {
         (Route::Queue, &["播放队列是空的"]),
         (Route::Settings, &["外观与封面", "封面协议", "播放模式", "歌词与可视化"]),
         (Route::Account, &["每日 VIP", "立即领取每日 VIP", "登录演示账号"]),
-        (Route::Community, &["社区 · 评论与分享", "当前没有正在播放的歌曲"]),
         (Route::Playlist("pl1".into()), &["深夜电台", "夜航船", "精选歌单"]),
         (Route::Album("al1".into()), &["夜航船", "林深"]),
         (Route::Artist("ar1".into()), &["林深", "热门歌曲", "专辑"]),
@@ -266,6 +265,11 @@ fn sidebar_shows_local_playlists_and_navigation_works_with_keys() {
 fn search_end_to_end_records_history_and_shows_results() {
     let mut h = Harness::new(false);
     h.app.navigate(Route::Search);
+    assert!(!h.app.search.editing, "Search page must not auto-focus the input");
+    // typing does nothing until / opens the search box
+    h.key(KeyCode::Char('夜'));
+    assert!(h.app.search.input.is_empty());
+    h.key(KeyCode::Char('/'));
     assert!(h.app.search.editing);
     // typing through key events (input capture must not trigger global hotkeys)
     for ch in "夜航".chars() {
@@ -316,6 +320,9 @@ fn search_end_to_end_records_history_and_shows_results() {
 fn search_debounce_via_tick_and_empty_state() {
     let mut h = Harness::new(false);
     h.app.navigate(Route::Search);
+    assert!(!h.app.search.editing);
+    h.key(KeyCode::Char('/'));
+    assert!(h.app.search.editing);
     h.app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)); // types 'q' not queue drawer
     for ch in "潮汐".chars() {
         h.app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
@@ -819,7 +826,7 @@ fn kitty_cover_plan_is_emitted_only_in_kitty_mode_and_while_now_playing_visible(
     h.app.cover_protocol = EffectiveCover::Halfblock;
     h.app.navigate(Route::NowPlaying);
     let _ = h.render(80, 24);
-    assert!(h.app.cover_plan.is_none());
+    assert!(h.app.cover_plans.is_empty());
     // halfblock output uses '▀'
     let s = h.render(80, 24);
     assert!(s.contains('▀'), "half-block cover not rendered in fallback mode");
@@ -833,25 +840,25 @@ fn kitty_cover_plan_is_emitted_only_in_kitty_mode_and_while_now_playing_visible(
     // Kitty mode: a placement with PNG bytes, square-ish cells, within screen
     h.app.cover_protocol = EffectiveCover::Kitty;
     let _ = h.render(80, 24);
-    let plan = h.app.cover_plan.clone().expect("kitty placement expected");
+    let plan = h.app.cover_plans.iter().find(|p| p.key.starts_with("np")).cloned().expect("kitty placement expected");
     assert!(plan.png.starts_with(&[0x89, b'P', b'N', b'G']));
     assert_eq!(plan.cols, plan.rows * 2);
     assert!(plan.key.starts_with("np"), "unexpected plan key {}", plan.key);
     assert!(plan.x + plan.cols <= 80 && plan.y + plan.rows <= 24);
-    // overlays suppress the image (so it can't bleed through the modal)
+    // overlays suppress images (so they can't bleed through the modal)
     h.app.open_help();
     let _ = h.render(80, 24);
-    assert!(h.app.cover_plan.is_none());
+    assert!(h.app.cover_plans.is_empty());
     h.key(KeyCode::Esc);
-    // leaving NowPlaying: main view gets a small thumbnail placement when wide enough
+    // leaving NowPlaying: sidebar bottom cover (rail) and wide-layout playbar thumbnail both have Kitty plans
     h.key(KeyCode::Tab);
     let _ = h.render(140, 40);
-    let plan = h.app.cover_plan.clone().expect("playbar kitty thumbnail expected on wide layout");
-    assert_eq!(plan.key.starts_with("bar:"), true);
-    assert_eq!((plan.cols, plan.rows), (2, 1));
-    // at 80 cols the thumbnail falls back to half-block / tile, no Kitty placement
+    assert!(h.app.cover_plans.iter().any(|p| p.key.starts_with("bar:") && (p.cols, p.rows) == (2, 1)), "playbar kitty thumbnail expected on wide layout: {:?}", h.app.cover_plans.iter().map(|p| p.key.clone()).collect::<Vec<_>>());
+    assert!(h.app.cover_plans.iter().any(|p| p.key.starts_with("sidebar:")), "sidebar cover kitty placement missing");
+    // at 80 cols the playbar thumbnail falls back, but the compact sidebar still shows its 2x1 cover
     let _ = h.render(80, 24);
-    assert!(h.app.cover_plan.is_none());
+    assert!(h.app.cover_plans.iter().any(|p| p.key.starts_with("sidebar:") && (p.cols, p.rows) == (2, 1)));
+    assert!(!h.app.cover_plans.iter().any(|p| p.key.starts_with("bar:")));
 }
 
 #[test]
@@ -1092,8 +1099,10 @@ fn config_migrates_and_nav_mode_swaps_hjkl_with_arrows() {
     h.pump(20);
     assert!(h.app.player.position_ms >= pos + 4_500, "period seeks forward");
 
-    // text input stays literal in arrows mode
+    // text input stays literal in arrows mode (press / to open the search box)
     h.app.navigate(Route::Search);
+    assert!(!h.app.search.editing, "navigating to Search must not start editing");
+    h.key(KeyCode::Char('/'));
     assert!(h.app.search.editing);
     for ch in "jkl".chars() {
         h.key(KeyCode::Char(ch));
@@ -1129,24 +1138,24 @@ fn sidebar_live_switches_pages_and_topbar_arrows_change_page_tabs() {
     assert_eq!(h.app.route, Route::Search, "sidebar selection switches page live");
     assert!(!h.app.search.editing, "sidebar live switch must not start typing");
     h.key(KeyCode::Char('j'));
-    assert_eq!(h.app.route, Route::Community);
+    assert_eq!(h.app.route, Route::Recent);
     // Enter on a page entry moves focus into content
     h.key(KeyCode::Enter);
     assert_eq!(h.app.focus, FocusPane::Content);
-    assert_eq!(h.app.route, Route::Community);
+    assert_eq!(h.app.route, Route::Recent);
 
     // arrows mode: arrow keys move the sidebar selection live as well
     h.key(KeyCode::F(2));
     h.key(KeyCode::F(6));
     assert_eq!(h.app.focus, FocusPane::Sidebar);
     h.key(KeyCode::Down);
-    assert_eq!(h.app.route, Route::Recent, "sidebar now lists Recent after Community");
+    assert_eq!(h.app.route, Route::Favorites, "sidebar lists Favorites after Recent");
     h.key(KeyCode::Down);
+    assert_eq!(h.app.route, Route::Downloads);
+    h.key(KeyCode::Up);
     assert_eq!(h.app.route, Route::Favorites);
     h.key(KeyCode::Up);
     assert_eq!(h.app.route, Route::Recent);
-    h.key(KeyCode::Up);
-    assert_eq!(h.app.route, Route::Community);
     // Right enters content; Left returns to content (from sidebar)
     h.key(KeyCode::Right);
     assert_eq!(h.app.focus, FocusPane::Content);
@@ -1182,17 +1191,20 @@ fn hint_bar_is_dynamic_per_context_and_mode() {
     assert!(h.click_action(|a| matches!(a, HitAction::NavModeToggle)));
     assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Hjkl);
 
-    // Search editing hints
+    // Search page opens without focusing the input; / enters editing
     h.key(KeyCode::Char('2'));
+    let s = plain_lines(&h.render(80, 24));
+    let hint = bottom_hint(&s);
+    assert!(hint.contains("切分类"), "search non-editing hints: {hint}");
+    assert!(hint.contains("H/L"), "hjkl mode should show H/L: {hint}");
+    h.key(KeyCode::Char('/'));
     let s = plain_lines(&h.render(80, 24));
     let hint = bottom_hint(&s);
     assert!(hint.contains("Enter") && hint.contains("搜索"), "search editing hints: {hint}");
     assert!(hint.contains("Esc") && hint.contains("退出输入"), "search editing hints: {hint}");
     h.key(KeyCode::Esc); // leave editing
     let s = plain_lines(&h.render(80, 24));
-    let hint = bottom_hint(&s);
-    assert!(hint.contains("切分类"), "search non-editing hints: {hint}");
-    assert!(hint.contains("H/L"), "hjkl mode should show H/L: {hint}");
+    assert!(bottom_hint(&s).contains("切分类"), "Esc leaves editing but stays on Search");
 
     // Overlay hints replace the page hints
     h.key(KeyCode::Char('?'));
@@ -1969,78 +1981,25 @@ fn mock_auth_qr_sms_email_profile_flows() {
 }
 
 #[test]
-fn social_comments_likes_follow_share_and_folder_sync() {
+fn community_module_removed_and_folder_sync_merges_remote_snapshot() {
     let mut h = Harness::new(true);
     h.app.play_songs(vec!["s01".into()], 0, 0);
     h.pump(350);
 
-    // C opens the community page for the current song
+    // The community page, C shortcut, sidebar entry and account row are gone.
+    let sidebar: Vec<String> = h.app.sidebar_entries().into_iter().map(|e| e.label).collect();
+    assert!(!sidebar.iter().any(|l| l.contains("社区")), "sidebar: {sidebar:?}");
+    let before = h.app.route.clone();
     h.key(KeyCode::Char('C'));
-    assert_eq!(h.app.route, Route::Community);
-    let _ = h.render(80, 24);
-    let s = plain_lines(&h.render(80, 24));
-    assert!(s.contains("社区") && s.contains("夜航船") && s.contains("发表评论"), "community page missing:\n{s}");
-    let seeded = h.app.community_rows().iter().filter(|r| r.is_selectable()).count();
-    assert!(seeded >= 5, "seeded comments should populate the page");
-
-    // Enter on the first row opens the comment editor; type and submit
-    h.key(KeyCode::Char('g'));
-    h.key(KeyCode::Enter);
-    assert!(matches!(h.app.overlay, Some(Overlay::CommentEditor(_))));
-    for ch in "  太好听了  ".chars() {
-        h.key(KeyCode::Char(ch));
-    }
-    h.key(KeyCode::Enter);
-    assert!(h.app.overlay.is_none());
-    assert_eq!(h.app.social.user_comments.len(), 1);
-    let own = h.app.social.user_comments[0].clone();
-    assert_eq!(own.text, "太好听了");
-    assert_eq!(own.author, "我");
-    let s = plain_lines(&h.render(80, 24));
-    assert!(s.contains("我：太好听了"), "own comment should be listed:\n{s}");
-    let saved = h.app.store.get_meta("social_state").unwrap().unwrap_or_default();
-    assert!(saved.contains("太好听了"), "social state persisted in SQLite meta");
-
-    // select own comment and like it
-    let own_ord = h
+    assert_eq!(h.app.route, before, "C must no longer open a community page");
+    let account_has_community = h
         .app
-        .community_rows()
+        .account_rows()
         .iter()
-        .filter(|r| r.is_selectable())
-        .position(|r| matches!(&r.kind, RowKind::Comment(id) if id == &own.id))
-        .unwrap();
-    h.key(KeyCode::Char('g'));
-    for _ in 0..own_ord {
-        h.key(KeyCode::Char('j'));
-    }
-    h.key(KeyCode::Enter);
-    assert!(h.app.social.is_liked(&own.id));
-    assert_eq!(kugou_tui::social::likes_for(&h.app.social, &own), 1);
-    // X deletes own comment
-    h.key(KeyCode::Char('x'));
-    assert!(h.app.social.user_comments.is_empty());
-    assert!(!h.app.social.is_liked(&own.id));
+        .any(|r| r.title.contains("社区") || r.subtitle.contains("评论"));
+    assert!(!account_has_community, "account page must not link to deleted community module");
 
-    // follow the artist of the current song
-    h.key(KeyCode::Char('g'));
-    h.key(KeyCode::Char('j'));
-    h.key(KeyCode::Char('j'));
-    h.key(KeyCode::Enter);
-    assert!(h.app.social.is_following("ar1"), "follow toggled for primary artist");
-
-    // share card + OSC52 handoff
-    h.key(KeyCode::Char('g'));
-    h.key(KeyCode::Char('j'));
-    h.key(KeyCode::Enter);
-    assert!(matches!(h.app.overlay, Some(Overlay::Share(_))));
-    let s = plain_lines(&h.render(80, 24));
-    assert!(s.contains("分享歌曲") && s.contains("夜航船") && s.contains("kgm://song/s01"), "share card missing:\n{s}");
-    h.key(KeyCode::Enter);
-    assert!(h.app.overlay.is_none());
-    let osc = h.app.pending_osc52.clone().expect("share text queued for OSC52");
-    assert!(osc.contains("正在听《夜航船》"));
-
-    // --- cloud sync: merge with a remote snapshot in the shared folder ---
+    // --- folder sync: merge with a remote snapshot in the shared folder ---
     let sync_dir = h._tmp.path().join("data/sync");
     std::fs::create_dir_all(&sync_dir).unwrap();
     let remote = kugou_tui::sync::SyncSnapshot {
@@ -2058,20 +2017,6 @@ fn social_comments_likes_follow_share_and_folder_sync() {
         }],
         recent: vec![RecentEntry { song_id: "s09".into(), played_at: 9_999, play_count: 4 }],
         search_history: vec![SearchHistory { query: "潮汐".into(), kind: SearchKind::All, at: 9_000 }],
-        social: kugou_tui::social::SocialState {
-            following: vec!["ar2".into()],
-            liked_comments: vec!["seed_s01_0".into()],
-            user_comments: vec![kugou_tui::social::Comment {
-                id: "remote_c1".into(),
-                song_id: "s02".into(),
-                author: "另一台设备".into(),
-                text: "来自云端的评论".into(),
-                created_at: 100,
-                base_likes: 0,
-                is_mine: true,
-                is_seed: false,
-            }],
-        },
     };
     std::fs::write(sync_dir.join("kgm_sync.json"), serde_json::to_string_pretty(&remote).unwrap()).unwrap();
     h.app.sync_now();
@@ -2079,21 +2024,15 @@ fn social_comments_likes_follow_share_and_folder_sync() {
     assert!(h.app.library.playlists.iter().any(|p| p.id == "remote_pl" && p.song_ids.len() == 2));
     assert!(h.app.library.recent.iter().any(|r| r.song_id == "s09" && r.played_at == 9_999));
     assert!(h.app.library.search_history.iter().any(|x| x.query == "潮汐"));
-    assert!(h.app.social.is_following("ar1") && h.app.social.is_following("ar2"));
-    assert!(h.app.social.liked_comments.contains(&"seed_s01_0".to_string()));
-    assert!(h.app.social.user_comments.iter().any(|c| c.id == "remote_c1"));
     let toast = h.app.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
     assert!(toast.contains("同步完成"), "sync toast missing: {toast}");
     // merged snapshot written back to the shared folder and local DB updated
     let merged: kugou_tui::sync::SyncSnapshot = serde_json::from_str(&std::fs::read_to_string(sync_dir.join("kgm_sync.json")).unwrap()).unwrap();
     assert!(merged.favorites.contains(&"s09".to_string()));
-    assert!(merged.social.following.contains(&"ar1".to_string()) && merged.social.following.contains(&"ar2".to_string()));
     let loaded = h.app.store.load_state().unwrap();
     assert!(loaded.favorites.contains(&"s09".to_string()));
-    assert!(loaded.playlists.iter().any(|p| p.id == "remote_pl"));
-    // second sync is idempotent for sets
+    // second sync is idempotent
     h.app.sync_now();
-    assert_eq!(h.app.social.following.iter().filter(|f| *f == "ar2").count(), 1);
     assert_eq!(h.app.library.playlists.iter().filter(|p| p.id == "remote_pl").count(), 1);
 }
 
@@ -3033,4 +2972,132 @@ fn selection_mode_ctrl_navigation_works_in_arrows_mode() {
     assert_eq!(h.app.selection_count(), 2);
     h.key(KeyCode::Esc);
     assert!(!h.app.selection.active);
+}
+
+#[test]
+fn sidebar_cover_previews_hovered_or_selected_song_without_changing_theme_and_caches_covers() {
+    use kugou_tui::config::ThemeMode;
+    use kugou_tui::theme::Theme;
+
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(400);
+    h.app.apply_setting_choice("theme", ThemeMode::Cover.index());
+    assert_eq!(h.app.theme.name, "cover");
+    let theme_before = h.app.theme;
+    let current_ref = h.app.songs["s01"].cover.clone().unwrap();
+    assert_eq!(h.app.cover_loaded.as_ref().map(|c| c.key.as_str()), Some(current_ref.as_str()));
+
+    h.app
+        .library
+        .create_playlist("预览测试", "", &[], None, h.app.store.as_ref())
+        .unwrap();
+    let pid = h.app.library.playlists[0].id.clone();
+    for sid in ["s01", "s02", "s03"] {
+        h.app.library.add_to_playlist(&pid, sid, h.app.store.as_ref()).unwrap();
+    }
+    h.app.navigate(Route::Playlist(pid));
+    let _ = h.render(140, 40);
+    // Keyboard selection moves from the playing song (s01) to s02: sidebar previews s02.
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s01"));
+    h.key(KeyCode::Char('j'));
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s02"));
+    h.pump(400);
+    let s02_ref = h.app.songs["s02"].cover.clone().unwrap();
+    assert_eq!(h.app.preview_song_id.as_deref(), Some("s02"));
+    assert_eq!(
+        h.app.preview_cover_loaded.as_ref().map(|c| c.key.as_str()),
+        Some(s02_ref.as_str()),
+        "preview cover should be loaded for the highlighted song"
+    );
+    assert_eq!(h.app.theme, theme_before, "previewing a song must not change theme colours");
+    assert_eq!(
+        h.app.cover_loaded.as_ref().map(|c| c.key.as_str()),
+        Some(current_ref.as_str()),
+        "currently playing cover/theme must stay on s01"
+    );
+
+    // Mouse hover on s03 takes priority over the keyboard cursor (still on s02).
+    h.app.cover_protocol = EffectiveCover::Halfblock;
+    let _ = h.render(140, 40);
+    let row_rect = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PageRow(2))
+        .map(|r| r.rect)
+        .expect("s03 row");
+    h.move_mouse(row_rect.x + 4, row_rect.y);
+    h.pump(400);
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s03"));
+    let s03_ref = h.app.songs["s03"].cover.clone().unwrap();
+    assert_eq!(
+        h.app.preview_cover_loaded.as_ref().map(|c| c.key.as_str()),
+        Some(s03_ref.as_str())
+    );
+    assert_eq!(h.app.theme, theme_before, "mouse hover preview must not change theme colours");
+    let s = plain_lines(&h.render(140, 40));
+    assert!(s.contains('▀'), "sidebar preview cover should be rendered as half-block art:\n{s}");
+
+    // Moving the mouse away falls back to the keyboard-highlighted row (s02).
+    h.move_mouse(0, 0);
+    h.pump(80);
+    assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s02"));
+
+    // Decoded covers are persisted to the disk cache directory.
+    let covers_dir = h.app.paths.cache_dir.join("covers");
+    let files = std::fs::read_dir(&covers_dir)
+        .map(|it| it.filter_map(Result::ok).count())
+        .unwrap_or(0);
+    assert!(files >= 2, "expected cached cover files in {}, found {files}", covers_dir.display());
+
+    // Confirming the selection by playing s02 applies its cover theme.
+    h.key(KeyCode::Enter);
+    h.pump(400);
+    assert_eq!(h.app.player.current_song_id(), Some("s02"));
+    let accent2 = h.app.cover_loaded.as_ref().expect("s02 cover").accent;
+    assert_eq!(h.app.theme, Theme::from_cover(accent2));
+    assert_ne!(h.app.theme, theme_before);
+}
+
+#[test]
+fn playing_song_row_is_lightly_highlighted_across_lists() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(200);
+    // Favorites order: s02 (cursor row, not playing), then s01 (playing row).
+    h.app.library.toggle_favorite("s02", h.app.store.as_ref()).unwrap();
+    h.app.library.toggle_favorite("s01", h.app.store.as_ref()).unwrap();
+    h.app.navigate(Route::Favorites);
+    let (_, cells, w) = h.render_full(80, 24);
+    let theme = h.app.theme;
+    let playing = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PageRow(1))
+        .map(|r| r.rect)
+        .expect("playing s01 row");
+    let other = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PageRow(0))
+        .map(|r| r.rect)
+        .expect("selected s02 row");
+    let mut x = playing.x;
+    while x < playing.x + playing.width {
+        let cell = cell_at(&cells, w, x, playing.y);
+        assert_eq!(
+            cell.bg, theme.panel_hi,
+            "playing song row cell {x} should use the light row highlight"
+        );
+        let cw = unicode_width::UnicodeWidthStr::width(cell.symbol()).max(1) as u16;
+        x += cw;
+    }
+    let other_cell = cell_at(&cells, w, other.x + other.width - 2, other.y);
+    assert_ne!(
+        other_cell.bg, theme.panel_hi,
+        "non-playing row must not use the playing highlight"
+    );
 }

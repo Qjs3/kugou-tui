@@ -1,6 +1,8 @@
 //! Cover art pipeline helpers: protocol detection, decoding/sampling for
 //! Unicode fallbacks and Kitty graphics protocol escape generation.
 
+use std::path::{Path, PathBuf};
+
 use base64::Engine;
 use image::RgbaImage;
 
@@ -242,6 +244,41 @@ pub fn kitty_delete_all() -> Vec<u8> {
     b"\x1b_Ga=d,d=A,q=2\x1b\\".to_vec()
 }
 
+/// Persistent disk cache for decoded cover images (`$XDG_CACHE_HOME/kgm/covers`).
+/// Covers are stored as normalized PNG bytes keyed by a stable hash of the
+/// cover reference, so they survive restarts and network hiccups.
+pub fn cover_cache_path(cache_dir: &Path, reference: &str) -> PathBuf {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in reference.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    cache_dir.join("covers").join(format!("{h:016x}.png"))
+}
+
+pub fn load_cached_cover(cache_dir: &Path, reference: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(cover_cache_path(cache_dir, reference)).ok()?;
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+pub fn store_cached_cover(cache_dir: &Path, reference: &str, png: &[u8]) -> Result<(), String> {
+    if !png.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return Err("封面缓存仅接受 PNG 数据".into());
+    }
+    let path = cover_cache_path(cache_dir, reference);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建封面缓存目录失败: {e}"))?;
+    }
+    let tmp = path.with_extension("png.tmp");
+    std::fs::write(&tmp, png).map_err(|e| format!("写入封面缓存失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("保存封面缓存失败: {e}"))?;
+    Ok(())
+}
+
 /// Placement descriptor produced by the renderer for the compositor.
 #[derive(Debug, Clone)]
 pub struct KittyPlacement {
@@ -257,7 +294,7 @@ pub struct KittyPlacement {
 /// changes, and deletes stale images when covers are hidden/overlaid.
 #[derive(Debug, Default)]
 pub struct KittyCompositor {
-    current: Option<Placed>,
+    current: Vec<Placed>,
     next_id: u32,
 }
 
@@ -269,49 +306,68 @@ struct Placed {
 
 impl KittyCompositor {
     pub fn new() -> Self {
-        Self { current: None, next_id: 1000 }
+        Self { current: Vec::new(), next_id: 1000 }
     }
 
-    /// Compute escape bytes to write after the frame. `None` means nothing to do.
-    pub fn sync(&mut self, desired: Option<&KittyPlacement>) -> Option<Vec<u8>> {
-        if let (Some(cur), Some(des)) = (&self.current, desired) {
-            if cur.placement.key == des.key
-                && cur.placement.cols == des.cols
-                && cur.placement.rows == des.rows
-                && cur.placement.x == des.x
-                && cur.placement.y == des.y
-            {
-                return None;
+    /// Compute escape bytes to write after the frame for all visible placements
+    /// (e.g. sidebar cover + player-bar thumbnail simultaneously). `None` means
+    /// nothing changed.
+    pub fn sync(&mut self, desired: &[KittyPlacement]) -> Option<Vec<u8>> {
+        let mut used = vec![false; self.current.len()];
+        let mut out = Vec::new();
+        let mut new_current = Vec::with_capacity(desired.len());
+        for des in desired {
+            let existing = self.current.iter().enumerate().find(|(i, old)| {
+                !used[*i]
+                    && old.placement.key == des.key
+                    && old.placement.cols == des.cols
+                    && old.placement.rows == des.rows
+                    && old.placement.x == des.x
+                    && old.placement.y == des.y
+                    && old.placement.png == des.png
+            });
+            if let Some((i, old)) = existing {
+                used[i] = true;
+                new_current.push(Placed { placement: des.clone(), id: old.id });
+            } else {
+                self.next_id = self.next_id.wrapping_add(1).max(1000);
+                let id = self.next_id;
+                // CUP: 1-based row;col
+                out.extend(format!("\x1b[{};{}H", des.y + 1, des.x + 1).into_bytes());
+                out.extend(kitty_transmit_and_place(id, &des.png, des.cols, des.rows, 0));
+                new_current.push(Placed { placement: des.clone(), id });
             }
         }
-        if let (None, None) = (&self.current, desired) {
+        for (i, old) in self.current.iter().enumerate() {
+            if !used[i] {
+                out.extend(kitty_delete(old.id));
+            }
+        }
+        self.current = new_current;
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
+    }
+
+    /// Clear all placements when leaving the alternate screen / quitting.
+    pub fn clear_escape(&mut self) -> Option<Vec<u8>> {
+        self.sync(&[])
+    }
+
+    /// Forget the current placements after a terminal resize: Kitty clears or
+    /// reflows graphics on resize, so the next `sync` must re-emit the images
+    /// even if the computed geometry happens to be unchanged.
+    pub fn invalidate(&mut self) -> Option<Vec<u8>> {
+        if self.current.is_empty() {
             return None;
         }
         let mut out = Vec::new();
-        if let Some(old) = self.current.take() {
+        for old in self.current.drain(..) {
             out.extend(kitty_delete(old.id));
         }
-        if let Some(des) = desired {
-            self.next_id = self.next_id.wrapping_add(1).max(1000);
-            let id = self.next_id;
-            // CUP: 1-based row;col
-            out.extend(format!("\x1b[{};{}H", des.y + 1, des.x + 1).into_bytes());
-            out.extend(kitty_transmit_and_place(id, &des.png, des.cols, des.rows, 0));
-            self.current = Some(Placed { placement: des.clone(), id });
-        }
         Some(out)
-    }
-
-    /// Clear the placement when leaving the alternate screen / quitting.
-    pub fn clear_escape(&mut self) -> Option<Vec<u8>> {
-        self.sync(None)
-    }
-
-    /// Forget the current placement after a terminal resize: Kitty clears or
-    /// reflows graphics on resize, so the next `sync(Some(...))` must re-emit
-    /// the image even if the computed geometry happens to be unchanged.
-    pub fn invalidate(&mut self) -> Option<Vec<u8>> {
-        self.current.take().map(|old| kitty_delete(old.id))
     }
 }
 
@@ -335,6 +391,20 @@ mod tests {
         assert_eq!(effective_protocol(CoverProtocol::Tile, true, true), EffectiveCover::Tile);
         assert_eq!(effective_protocol(CoverProtocol::Off, true, true), EffectiveCover::Off);
         assert_eq!(effective_protocol(CoverProtocol::Ascii, true, true), EffectiveCover::Ascii);
+    }
+
+    #[test]
+    fn disk_cover_cache_roundtrips_png_and_rejects_garbage() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = b"\x89PNG\r\n\x1a\nfake-png-data";
+        assert!(load_cached_cover(dir.path(), "https://example.com/a.jpg").is_none());
+        store_cached_cover(dir.path(), "https://example.com/a.jpg", png).unwrap();
+        assert_eq!(load_cached_cover(dir.path(), "https://example.com/a.jpg").as_deref(), Some(&png[..]));
+        assert!(load_cached_cover(dir.path(), "https://example.com/b.jpg").is_none());
+        assert!(store_cached_cover(dir.path(), "bad", b"not png").is_err());
+        // Corrupted cache file is ignored instead of failing the app.
+        std::fs::write(cover_cache_path(dir.path(), "badref"), b"garbage").unwrap();
+        assert!(load_cached_cover(dir.path(), "badref").is_none());
     }
 
     #[test]
@@ -367,14 +437,14 @@ mod tests {
             x: 2,
             y: 2,
         };
-        let first = c.sync(Some(&p)).expect("first emission");
+        let first = c.sync(&[p.clone()]).expect("first emission");
         assert!(first.windows(3).any(|w| w == b"a=T"));
-        assert!(c.sync(Some(&p)).is_none(), "same placement is deduped");
+        assert!(c.sync(&[p.clone()]).is_none(), "same placement is deduped");
         // After a resize the terminal may have discarded the image; invalidate
         // forces a fresh delete + transmit even with identical geometry.
         let del = c.invalidate().expect("delete escape on invalidate");
         assert!(String::from_utf8_lossy(&del).contains("a=d"));
-        let again = c.sync(Some(&p)).expect("re-emitted after resize");
+        let again = c.sync(&[p]).expect("re-emitted after resize");
         assert!(again.windows(3).any(|w| w == b"a=T"));
     }
 
@@ -382,12 +452,12 @@ mod tests {
     fn compositor_dedupes_and_clears() {
         let mut c = KittyCompositor::new();
         let p = KittyPlacement { key: "s01:8x4".into(), png: vec![1, 2, 3], cols: 8, rows: 4, x: 2, y: 3 };
-        let first = c.sync(Some(&p)).expect("first placement emits");
+        let first = c.sync(&[p.clone()]).expect("first placement emits");
         let s = String::from_utf8(first).unwrap();
         assert!(s.contains("\x1b[4;3H")); // y+1 ; x+1
-        assert!(c.sync(Some(&p)).is_none(), "identical frame must not re-emit");
+        assert!(c.sync(&[p.clone()]).is_none(), "identical frame must not re-emit");
         let moved = KittyPlacement { x: 4, ..p.clone() };
-        assert!(c.sync(Some(&moved)).is_some());
+        assert!(c.sync(&[moved]).is_some());
         let cleared = String::from_utf8(c.clear_escape().unwrap()).unwrap();
         assert!(cleared.contains("a=d,d=i"));
         assert!(c.clear_escape().is_none());

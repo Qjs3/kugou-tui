@@ -172,7 +172,7 @@ fn draw_cover_interior(frame: &mut Frame, app: &mut App, rect: Rect, key_prefix:
     match app.cover_protocol {
         EffectiveCover::Kitty => {
             if let Some(cover) = loaded {
-                app.cover_plan = Some(KittyPlacement {
+                app.cover_plans.push(KittyPlacement {
                     key: format!("{key_prefix}:{}:{}x{}", cover.key, rect.width, rect.height),
                     png: cover.png.clone(),
                     cols: rect.width,

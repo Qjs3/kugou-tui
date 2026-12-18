@@ -1,7 +1,7 @@
 //! Cloud sync interface + a real offline "folder sync" implementation (P2).
 //!
 //! `SyncSnapshot` captures favourites, local playlists, recent plays, search
-//! history and social state. `merge_snapshot` performs deterministic,
+//! history. `merge_snapshot` performs deterministic,
 //! conflict-tolerant merging (union for sets, newest-wins for playlists,
 //! latest-played for recent, newest timestamp for search history). Point the
 //! sync directory at any shared/synced folder (Syncthing, Dropbox, ...) to sync
@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::*;
 use crate::library::Library;
-use crate::social::SocialState;
 
 pub const SYNC_VERSION: u32 = 1;
 
@@ -31,8 +30,6 @@ pub struct SyncSnapshot {
     pub recent: Vec<RecentEntry>,
     #[serde(default)]
     pub search_history: Vec<SearchHistory>,
-    #[serde(default)]
-    pub social: SocialState,
 }
 
 fn default_version() -> u32 {
@@ -48,7 +45,6 @@ impl Default for SyncSnapshot {
             playlists: Vec::new(),
             recent: Vec::new(),
             search_history: Vec::new(),
-            social: SocialState::default(),
         }
     }
 }
@@ -60,26 +56,22 @@ pub struct MergeStats {
     pub playlists_updated: usize,
     pub recent_added: usize,
     pub history_added: usize,
-    pub following_added: usize,
-    pub comments_added: usize,
 }
 
 impl MergeStats {
     pub fn summary(&self) -> String {
         format!(
-            "收藏 +{} · 歌单 +{}/更新{} · 最近 +{} · 历史 +{} · 关注 +{} · 评论 +{}",
+            "收藏 +{} · 歌单 +{}/更新{} · 最近 +{} · 历史 +{}",
             self.favorites_added,
             self.playlists_added,
             self.playlists_updated,
             self.recent_added,
-            self.history_added,
-            self.following_added,
-            self.comments_added
+            self.history_added
         )
     }
 }
 
-pub fn snapshot_from(library: &Library, social: &SocialState, now: i64) -> SyncSnapshot {
+pub fn snapshot_from(library: &Library, now: i64) -> SyncSnapshot {
     SyncSnapshot {
         version: SYNC_VERSION,
         exported_at: now,
@@ -88,13 +80,12 @@ pub fn snapshot_from(library: &Library, social: &SocialState, now: i64) -> SyncS
         playlists: library.playlists.clone(),
         recent: library.recent.clone(),
         search_history: library.search_history.clone(),
-        social: social.clone(),
     }
 }
 
-/// Merge `remote` into `local` (and `social`). Operation is symmetric enough
+/// Merge `remote` into `local`. Operation is symmetric enough
 /// that merging A into B then B into A converges for sets and newest-wins data.
-pub fn merge_snapshot(local: &mut Library, social: &mut SocialState, remote: &SyncSnapshot) -> MergeStats {
+pub fn merge_snapshot(local: &mut Library, remote: &SyncSnapshot) -> MergeStats {
     let mut stats = MergeStats::default();
 
     // favourites: union, keeping local order first
@@ -169,24 +160,6 @@ pub fn merge_snapshot(local: &mut Library, social: &mut SocialState, remote: &Sy
         local.search_history = merged;
     }
 
-    // social: follow union, liked ids union, comments union by id
-    for f in &remote.social.following {
-        if !social.following.contains(f) {
-            social.following.push(f.clone());
-            stats.following_added += 1;
-        }
-    }
-    for l in &remote.social.liked_comments {
-        if !social.liked_comments.contains(l) {
-            social.liked_comments.push(l.clone());
-        }
-    }
-    for c in &remote.social.user_comments {
-        if !social.user_comments.iter().any(|x| x.id == c.id) {
-            social.user_comments.push(c.clone());
-            stats.comments_added += 1;
-        }
-    }
     stats
 }
 
@@ -254,9 +227,7 @@ mod tests {
             recent: vec![RecentEntry { song_id: "s01".into(), played_at: 100, play_count: 1 }],
             search_history: vec![SearchHistory { query: "夜航".into(), kind: SearchKind::All, at: 100 }],
         };
-        let mut social = SocialState::default();
-        social.following.push("ar1".into());
-        let mut remote = SyncSnapshot {
+        let remote = SyncSnapshot {
             version: 1,
             exported_at: 500,
             favorites: vec!["s01".into(), "s03".into()],
@@ -273,25 +244,9 @@ mod tests {
                 SearchHistory { query: "夜航".into(), kind: SearchKind::All, at: 400 },
                 SearchHistory { query: "潮汐".into(), kind: SearchKind::Song, at: 50 },
             ],
-            social: SocialState {
-                following: vec!["ar1".into(), "ar2".into()],
-                user_comments: vec![crate::social::Comment {
-                    id: "c1".into(),
-                    song_id: "s01".into(),
-                    author: "云端".into(),
-                    text: "来自另一台设备".into(),
-                    created_at: 10,
-                    base_likes: 0,
-                    is_mine: true,
-                    is_seed: false,
-                }],
-                liked_comments: vec!["seed_s01_0".into()],
-            },
         };
-        remote.social.following.push("ar2".into());
-        remote.social.following.dedup();
 
-        let stats = merge_snapshot(&mut local, &mut social, &remote);
+        let stats = merge_snapshot(&mut local, &remote);
         assert_eq!(local.favorites, vec!["s01".to_string(), "s03".to_string()]);
         assert_eq!(stats.favorites_added, 1);
         let p1 = local.playlists.iter().find(|p| p.id == "p1").unwrap();
@@ -312,17 +267,11 @@ mod tests {
         assert_eq!(local.search_history[0].query, "夜航");
         assert_eq!(local.search_history[0].at, 400);
         assert_eq!(local.search_history.len(), 2);
-        // social union
-        assert_eq!(social.following, vec!["ar1".to_string(), "ar2".to_string()]);
-        assert_eq!(social.user_comments.len(), 1);
-        assert!(social.liked_comments.contains(&"seed_s01_0".to_string()));
-
         // merging the same snapshot again is idempotent for sets
-        let stats2 = merge_snapshot(&mut local, &mut social, &remote);
+        let stats2 = merge_snapshot(&mut local, &remote);
         assert_eq!(stats2.favorites_added, 0);
         assert_eq!(stats2.playlists_added, 0);
         assert_eq!(local.favorites.len(), 2);
-        assert_eq!(social.user_comments.len(), 1);
         assert_eq!(local.playlists.len(), 3);
     }
 
@@ -333,17 +282,16 @@ mod tests {
             playlists: vec![playlist("p1", "x", 1, &["s01"])],
             ..Default::default()
         };
-        let snap = snapshot_from(&lib, &SocialState::default(), 42);
+        let snap = snapshot_from(&lib, 42);
         let json = serde_json::to_string(&snap).unwrap();
         let back: SyncSnapshot = serde_json::from_str(&json).unwrap();
         assert_eq!(back.favorites, vec!["s01".to_string()]);
         assert_eq!(back.exported_at, 42);
 
         let mut local = Library::default();
-        let mut social = SocialState::default();
         let mut remote = back.clone();
         remote.playlists.push(Playlist { id: "mockpl".into(), origin: "mock".into(), ..Default::default() });
-        merge_snapshot(&mut local, &mut social, &remote);
+        merge_snapshot(&mut local, &remote);
         assert_eq!(local.playlists.len(), 1, "non-local playlists are never imported");
     }
 
@@ -357,7 +305,6 @@ mod tests {
             version: 1,
             exported_at: 77,
             favorites: vec!["s07".into()],
-            social: SocialState { following: vec!["ar3".into()], ..Default::default() },
             ..Default::default()
         };
         let remote_json = serde_json::to_string(&remote).unwrap();
@@ -403,19 +350,15 @@ mod tests {
         let url = format!("http://{addr}/sync");
         let got = http_get_snapshot(&url, "secret-token").unwrap().expect("remote snapshot");
         assert_eq!(got.favorites, vec!["s07".to_string()]);
-        assert_eq!(got.social.following, vec!["ar3".to_string()]);
         let mut local = Library::default();
-        let mut social = SocialState::default();
         local.favorites.push("s01".into());
-        social.following.push("ar1".into());
-        let stats = merge_snapshot(&mut local, &mut social, &got);
+        let stats = merge_snapshot(&mut local, &got);
         assert_eq!(stats.favorites_added, 1);
-        let snap = snapshot_from(&local, &social, 123);
+        let snap = snapshot_from(&local, 123);
         http_put_snapshot(&url, "secret-token", &snap).unwrap();
         handle.join().unwrap();
         let body = uploaded.lock().unwrap().clone().expect("PUT body captured");
         let put_snap: SyncSnapshot = serde_json::from_str(&body).unwrap();
         assert!(put_snap.favorites.contains(&"s01".to_string()) && put_snap.favorites.contains(&"s07".to_string()));
-        assert!(put_snap.social.following.contains(&"ar1".to_string()) && put_snap.social.following.contains(&"ar3".to_string()));
     }
 }

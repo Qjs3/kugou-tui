@@ -53,8 +53,6 @@ pub fn render_overlay(frame: &mut Frame, app: &mut App, area: Rect) {
         Overlay::AddToPlaylist(state) => render_add_to_playlist(frame, app, area, state),
         Overlay::PlaylistEditor(state) => render_playlist_editor(frame, app, area, state),
         Overlay::Login(state) => render_login(frame, app, area, state),
-        Overlay::CommentEditor(state) => render_comment_editor(frame, app, area, state),
-        Overlay::Share(state) => render_share(frame, app, area, state),
         Overlay::SettingInput(state) => render_setting_input(frame, app, area, state),
         Overlay::SettingChoice(state) => render_setting_choice(frame, app, area, state),
     }
@@ -142,11 +140,9 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("点击", "左键点击按钮 / 行 / 标签 / 歌词行；按住拖动进度条；右键歌曲行加入队列；滚轮滚动"),
         Key("动态主题", "设置页「主题模式」可切到跟随封面：整体界面 Material Design 3 取色（背景/面板/文字/边框/强调色全部随封面变化，WCAG 校验），结果会缓存供下次启动立即恢复"),
         Key("终端调色盘", "主题模式还可选 16 色 ANSI 或 256 色 xterm 调色盘，界面配色跟随终端配色方案"),
-        Header("下载 · 账号 · 社区 · 云同步（P1/P2）"),
+        Header("下载 · 账号 · 云同步（P1/P2）"),
         Key("D / Shift+D", "下载主内容区选中歌曲（或当前播放歌曲），使用当前音质；下载页（6）R=继续全部，P=暂停全部，Enter=播放/恢复/重试，C=暂停/继续单项，X/Delete=删除任务与文件；同时最多并行 3 个下载任务，其余排队"),
         Key("离线优先", "已完成下载的歌曲直接播放下载文件（不经过 Provider）；播放中自动预加载下一首，取消/失败保留 .part 可断点续传"),
-        Key("C", "打开社区（当前歌曲的评论/分享/关注）；社区页 N 写评论 · S 分享 · X/Delete 删除自己的评论"),
-        Key("社区页", "N 写评论 · S 分享（弹层中 Enter 通过 OSC52 复制终端剪贴板）· Enter 点赞评论 · X/Delete 删除自己的评论"),
         Key("登录弹层", "按 0 或账号页（9）→ 登录：Mock 模式扫码 Enter 模拟确认；--provider kugou 为真实酷狗扫码（每 2 秒轮询，Enter 立即检查，R 刷新）；手机号（演示验证码 123456）、邮箱+密码（≥4 位）"),
         Key("云同步", "在线模式：与酷狗云端「我喜欢」和自建歌单双向同步（收藏/歌单增删实时回写）；Mock 模式：与本地/HTTP 快照合并"),
         Key("设置页（8）", "所有配置都在 TUI 设置页分类修改并自动保存；枚举项 Enter 打开选项弹窗，开关项直接切换；调试/高级选项集中在「调试（Debug）」分区"),
@@ -320,7 +316,7 @@ fn render_queue_drawer(frame: &mut Frame, app: &mut App, area: Rect, state: Queu
             let rect = Rect::new(list_area.x, y, list_area.width, 1);
             let selected = i == sel;
             let hovered = app.pointer_in(rect);
-            let line = row_line(row, selected, list_area.width as usize, &theme, hovered);
+            let line = row_line(row, selected, list_area.width as usize, &theme, hovered, false);
             frame.render_widget(Paragraph::new(line).style(panel_style()), rect);
             app.hit_regions.push(HitRegion { rect, action: HitAction::OverlayRow(i) });
         }
@@ -992,7 +988,6 @@ fn render_login_profile(frame: &mut Frame, app: &mut App, area: Rect, _st: Login
         lines.push(Line::styled(format!("登录方式：{} · 会话提供方：{}", u.login_kind, if app.auth.provider.is_empty() { "mock" } else { &app.auth.provider }), Style::default().fg(c_muted()).bg(c_panel())));
         lines.push(Line::styled(format!("会员状态：{} · {}", if u.vip.is_vip { "VIP" } else { "普通用户" }, u.vip.label), Style::default().fg(theme.accent2).bg(c_panel())));
         lines.push(Line::raw(""));
-        lines.push(Line::styled(format!("关注歌手：{} 位 · 我的评论：{} 条", app.social.following.len(), app.social.user_comments.len()), Style::default().fg(c_muted()).bg(c_panel())));
         lines.push(Line::styled(format!("每日 VIP：{} · 自动领取：{}", app.vip_status_line(), if app.vip_persisted.auto_enabled { "开" } else { "关" }), Style::default().fg(c_muted()).bg(c_panel())));
         lines.push(Line::raw(""));
         lines.push(Line::styled(truncate_display(&format!("Token：{}…", app.auth.token.chars().take(14).collect::<String>()), w), Style::default().fg(c_dim()).bg(c_panel())));
@@ -1007,42 +1002,6 @@ fn render_login_profile(frame: &mut Frame, app: &mut App, area: Rect, _st: Login
     b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_close".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
     frame.render_widget(Paragraph::new(Line::styled(truncate_display("登录为离线 Mock 演示；真实酷狗账号仍通过 kugou_session.json 提供每日 VIP 会话。", w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
-}
-
-// ---------------------------------------------------------------------------
-// Comment editor & share card (P2 social)
-// ---------------------------------------------------------------------------
-
-fn render_comment_editor(frame: &mut Frame, app: &mut App, area: Rect, st: CommentEditorState) {
-    let title = app.songs.get(&st.song_id).map(|s| format!("发表评论 · {}", s.title)).unwrap_or_else(|| "发表评论".into());
-    let inner = modal(frame, area, 68, 10, &title, &app.theme);
-    if inner.height < 6 {
-        return;
-    }
-    let w = inner.width as usize;
-    let theme = app.theme;
-    let author = app.auth.user.as_ref().map(|u| u.nickname.clone()).unwrap_or_else(|| "我".into());
-    frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("以「{author}」的身份发表 · 评论保存在本地社区数据并参与云同步"), w), Style::default().fg(c_muted()).bg(c_panel()))), Rect::new(inner.x, inner.y, inner.width, 1));
-    let field_rect = Rect::new(inner.x, inner.y + 2, inner.width, 1);
-    let hovered = app.pointer_in(field_rect);
-    let style = if hovered {
-        Style::default().fg(c_text()).bg(c_hover()).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-    } else {
-        Style::default().fg(c_text()).bg(c_panel_hi()).add_modifier(Modifier::BOLD)
-    };
-    let shown = if st.text.is_empty() { "▏".to_string() } else { input_line_text(&st.text, st.cursor, true, false) };
-    frame.render_widget(Paragraph::new(Line::styled(pad_right(&format!(" {shown}"), w), style)), field_rect);
-    if let Some(err) = &st.error {
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD))), Rect::new(inner.x, inner.y + 4, inner.width, 1));
-    } else {
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display("输入评论内容 · Ctrl+U 清空 · Enter 发表 · Esc 取消", w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, inner.y + 4, inner.width, 1));
-    }
-    let btn_y = inner.y + inner.height - 2;
-    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
-    b.click(" 发表 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("comment_submit".into()));
-    b.plain("  ", panel_style());
-    b.click(" 取消 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("comment_cancel".into()));
-    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
 fn render_setting_choice(frame: &mut Frame, app: &mut App, area: Rect, st: SettingChoiceState) {
@@ -1129,50 +1088,6 @@ fn render_setting_input(frame: &mut Frame, app: &mut App, area: Rect, st: Settin
     b.plain("  ", panel_style());
     b.click(" 取消 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("setting_input_cancel".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
-}
-
-fn render_share(frame: &mut Frame, app: &mut App, area: Rect, st: ShareState) {
-    let inner = modal(frame, area, 68, 15, "分享歌曲", &app.theme);
-    if inner.height < 8 {
-        return;
-    }
-    let w = inner.width as usize;
-    let theme = app.theme;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for raw in st.text.lines() {
-        for part in wrap_centered_public(raw, w) {
-            lines.push(Line::styled(part, Style::default().fg(c_text()).bg(c_panel())));
-        }
-    }
-    frame.render_widget(Paragraph::new(lines).style(panel_style()), Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(5)));
-    frame.render_widget(Paragraph::new(Line::styled(truncate_display("Enter 通过 OSC52 复制到终端剪贴板（需要终端支持）；也可手动选中上方文案复制", w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, inner.y + inner.height - 4, inner.width, 1));
-    let btn_y = inner.y + inner.height - 3;
-    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
-    b.click(" 复制到剪贴板 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("share_copy".into()));
-    b.plain("  ", panel_style());
-    b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("share_close".into()));
-    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
-}
-
-/// Simple word wrapper shared with the share card.
-fn wrap_centered_public(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(8);
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for word in text.split_whitespace() {
-        let add = if cur.is_empty() { sw(word) } else { sw(word) + 1 };
-        if !cur.is_empty() && sw(&cur) + add > width {
-            out.push(std::mem::take(&mut cur));
-        }
-        if !cur.is_empty() {
-            cur.push(' ');
-        }
-        cur.push_str(word);
-    }
-    if !cur.is_empty() || out.is_empty() {
-        out.push(cur);
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------

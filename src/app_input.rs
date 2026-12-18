@@ -219,8 +219,8 @@ impl App {
         }
     }
 
-    /// Enter / Right on the sidebar: for pages move focus into content (and
-    /// start typing when landing on Search); for action entries trigger them.
+    /// Enter / Right on the sidebar: for pages move focus into content; for
+    /// action entries trigger them. Search does not auto-focus its input.
     fn enter_sidebar_selection(&mut self) {
         let Some(entry) = self.sidebar_selected_entry() else { return };
         match entry.kind {
@@ -229,10 +229,6 @@ impl App {
             _ => {
                 self.sidebar_live_activate();
                 self.focus = FocusPane::Content;
-                if self.route == Route::Search {
-                    self.search.editing = true;
-                    self.search.cursor = self.search.input.chars().count();
-                }
             }
         }
     }
@@ -262,10 +258,6 @@ impl App {
                 NavDir::Right => self.enter_sidebar_selection(),
                 NavDir::Left => {
                     self.focus = FocusPane::Content;
-                    if self.route == Route::Search {
-                        self.search.editing = true;
-                        self.search.cursor = self.search.input.chars().count();
-                    }
                 }
             }
             return true;
@@ -534,20 +526,6 @@ impl App {
                         return true;
                     }
                 }
-                Route::Community => {
-                    if plain && c == 'x' {
-                        self.comment_delete_selected();
-                        return true;
-                    }
-                    if plain && c == 'n' {
-                        self.open_comment_editor();
-                        return true;
-                    }
-                    if plain && c == 's' {
-                        self.open_share();
-                        return true;
-                    }
-                }
                 Route::Settings => {
                     if c == '?' {
                         self.open_help();
@@ -598,10 +576,6 @@ impl App {
             }
             KeyCode::Delete if matches!(route, Route::Downloads) => {
                 self.download_delete_selected();
-                return true;
-            }
-            KeyCode::Delete if matches!(route, Route::Community) => {
-                self.comment_delete_selected();
                 return true;
             }
             KeyCode::Enter => {
@@ -739,13 +713,12 @@ impl App {
                 return;
             }
             KeyCode::Char('/') => {
-                if self.route == Route::Search {
-                    self.focus = FocusPane::Content;
-                    self.search.editing = true;
-                    self.search.cursor = self.search.input.chars().count();
-                } else {
+                if self.route != Route::Search {
                     self.navigate(Route::Search);
                 }
+                self.focus = FocusPane::Content;
+                self.search.editing = true;
+                self.search.cursor = self.search.input.chars().count();
                 return;
             }
             KeyCode::Char('?') => {
@@ -795,12 +768,6 @@ impl App {
                     return;
                 }
             }
-        }
-
-        // Shift+C = Community (captured by inputs/overlays earlier).
-        if !ctrl && !alt && key.code == KeyCode::Char('C') {
-            self.focus = FocusPane::Content;
-            self.navigate(Route::Community);
         }
 
         // Remaining global player keymap (mnemonic keys, unchanged by nav mode).
@@ -869,7 +836,6 @@ impl App {
             Route::Account => self.account = state,
             Route::Downloads => self.downloads_page = state,
             Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => self.detail = state,
-            Route::Community => self.community = state,
             Route::Browse => self.browse = state,
             Route::Search | Route::NowPlaying => {}
         }
@@ -921,26 +887,6 @@ impl App {
         state.sel = next as usize;
         clamp_list(&mut state, &rows);
         self.store_list_state(state);
-    }
-
-    fn selected_comment_id(&self) -> Option<String> {
-        if self.route != Route::Community {
-            return None;
-        }
-        let rows = self.community_rows();
-        let state = self.current_list_state();
-        let row_idx = selected_row_index(&rows, state.sel)?;
-        match &rows[row_idx].kind {
-            RowKind::Comment(id) => Some(id.clone()),
-            _ => None,
-        }
-    }
-
-    fn comment_delete_selected(&mut self) {
-        match self.selected_comment_id() {
-            Some(id) => self.delete_own_comment(&id),
-            None => self.toast("请选择一条评论（只能删除自己发表的评论）", false),
-        }
     }
 
     fn selected_download_id(&self) -> Option<String> {
@@ -1326,42 +1272,6 @@ impl App {
                 }
                 self.overlay = Some(Overlay::PlaylistEditor(state));
             }
-            Overlay::CommentEditor(mut st) => {
-                match key.code {
-                    KeyCode::Esc => {
-                        self.overlay = None;
-                        return;
-                    }
-                    KeyCode::Enter => {
-                        self.overlay = Some(Overlay::CommentEditor(st));
-                        self.submit_comment();
-                        return;
-                    }
-                    _ => {}
-                }
-                if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U')) {
-                    st.text.clear();
-                    st.cursor = 0;
-                    st.error = None;
-                } else {
-                    let mut t = st.text.clone();
-                    let mut c = st.cursor;
-                    if apply_text_key(key, &mut t, &mut c) {
-                        st.text = t;
-                        st.cursor = c;
-                        st.error = None;
-                    }
-                }
-                self.overlay = Some(Overlay::CommentEditor(st));
-            }
-            Overlay::Share(st) => match key.code {
-                KeyCode::Esc => self.overlay = None,
-                KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('C') => {
-                    self.overlay = Some(Overlay::Share(st));
-                    self.copy_share_to_clipboard();
-                }
-                _ => {}
-            },
             Overlay::SettingChoice(mut st) => {
                 let n = st.labels.len();
                 match key.code {
@@ -1882,13 +1792,12 @@ impl App {
             HitAction::TopBack => self.go_back(),
             HitAction::TopForward => self.go_forward(),
             HitAction::TopSearch => {
-                if self.route == Route::Search {
-                    self.focus = FocusPane::Content;
-                    self.search.editing = true;
-                    self.search.cursor = self.search.input.chars().count();
-                } else {
+                if self.route != Route::Search {
                     self.navigate(Route::Search);
                 }
+                self.focus = FocusPane::Content;
+                self.search.editing = true;
+                self.search.cursor = self.search.input.chars().count();
             }
             HitAction::PageTabPrev => self.switch_page_tab(-1),
             HitAction::PageTabNext => self.switch_page_tab(1),
@@ -2118,10 +2027,6 @@ impl App {
             (Overlay::SettingChoice(_), "setting_choice_close") => self.overlay = None,
             (Overlay::SettingInput(_), "setting_input_submit") => self.submit_setting_input(),
             (Overlay::SettingInput(_), "setting_input_cancel") => self.overlay = None,
-            (Overlay::CommentEditor(_), "comment_submit") => self.submit_comment(),
-            (Overlay::CommentEditor(_), "comment_cancel") => self.overlay = None,
-            (Overlay::Share(_), "share_copy") => self.copy_share_to_clipboard(),
-            (Overlay::Share(_), "share_close") => self.overlay = None,
             _ => {}
         }
     }

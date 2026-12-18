@@ -2,6 +2,8 @@
 //! All functions are pure w.r.t. state except for recording hit regions,
 //! cover placement plans and scroll offsets back into `App`.
 
+use std::sync::Arc;
+
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -243,7 +245,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.last_area = area;
     app.hit_regions.clear();
-    app.cover_plan = None;
+    app.cover_plans.clear();
     app.hover_layer = HoverLayer::Base;
 
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
@@ -273,7 +275,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     if app.overlay.is_some() {
         // Overlays sit above everything; drop any Kitty image so it cannot bleed through.
-        app.cover_plan = None;
+        app.cover_plans.clear();
         app.hover_layer = HoverLayer::Overlay;
         crate::ui_overlay::render_overlay(frame, app, area);
     }
@@ -434,6 +436,154 @@ fn sidebar_is_current(app: &App, kind: &SidebarKind) -> bool {
     }
 }
 
+fn sidebar_cover_geometry(inner: Rect, full: bool) -> Option<(u16, Rect, Rect)> {
+    if full {
+        if inner.width < 8 || inner.height < 6 {
+            return None;
+        }
+        let max_outer_h = ((inner.height as f32 * 0.32).round() as u16).clamp(5, 11);
+        let max_rows_by_width = inner.width.saturating_sub(2) / 2;
+        let rows = max_outer_h.saturating_sub(2).max(1).min(max_rows_by_width);
+        if rows == 0 {
+            return None;
+        }
+        let img_cols = rows * 2;
+        let outer_w = img_cols + 2;
+        let outer_h = rows + 2;
+        if outer_h + 2 > inner.height {
+            return None;
+        }
+        let x = inner.x;
+        let y = inner.y + inner.height - outer_h;
+        let outer = Rect::new(x, y, outer_w, outer_h);
+        let interior = Rect::new(x + 1, y + 1, img_cols, rows);
+        Some((outer_h + 1, outer, interior))
+    } else {
+        // Compact 4-column icon rail: a tiny square 2x1 cover at bottom-left.
+        if inner.width < 2 || inner.height < 2 {
+            return None;
+        }
+        let rect = Rect::new(inner.x, inner.y + inner.height - 1, 2, 1);
+        Some((1, rect, rect))
+    }
+}
+
+fn sidebar_cover_state(app: &App) -> (Option<Arc<DecodedCover>>, String, bool) {
+    let current_id = app.player.current_song_id().map(str::to_owned);
+    let preview_id = app
+        .preview_song_id
+        .clone()
+        .filter(|id| Some(id) != current_id.as_ref());
+    let song_id = preview_id.clone().or(current_id);
+    let (cover, loading) = if preview_id.is_some() {
+        let cover = app
+            .preview_cover_loaded
+            .clone()
+            .filter(|c| app.preview_cover_ref.as_deref() == Some(c.key.as_str()));
+        let loading = app.preview_cover_pending.is_some() && cover.is_none();
+        (cover, loading)
+    } else {
+        (app.cover_loaded.clone(), app.cover_pending.is_some() && app.cover_loaded.is_none())
+    };
+    let title = song_id
+        .as_deref()
+        .and_then(|id| app.songs.get(id))
+        .map(|s| s.title.clone())
+        .unwrap_or_default();
+    (cover, title, loading)
+}
+
+fn draw_sidebar_cover(frame: &mut Frame, app: &mut App, interior: Rect, full: bool) {
+    if interior.width == 0 || interior.height == 0 {
+        return;
+    }
+    let (cover, title, loading) = sidebar_cover_state(app);
+    let bg = c_panel();
+    frame.render_widget(Block::default().style(Style::default().bg(bg)), interior);
+    let protocol = app.cover_protocol;
+    match protocol {
+        EffectiveCover::Kitty => {
+            if let Some(c) = cover.clone() {
+                app.cover_plans.push(KittyPlacement {
+                    key: format!("sidebar:{}:{}x{}", c.key, interior.width, interior.height),
+                    png: c.png.clone(),
+                    cols: interior.width,
+                    rows: interior.height,
+                    x: interior.x,
+                    y: interior.y,
+                });
+            } else {
+                let label = if loading { "…" } else { "♪" };
+                frame.render_widget(
+                    Paragraph::new(Line::styled(
+                        truncate_display(label, interior.width as usize),
+                        Style::default().fg(c_dim()).bg(bg),
+                    )),
+                    Rect::new(interior.x, interior.y, interior.width, 1),
+                );
+            }
+        }
+        EffectiveCover::Halfblock => {
+            if let Some(c) = cover.clone() {
+                render_halfblock_cover(frame, &c, interior.width, interior.height, interior.x, interior.y);
+            } else {
+                let label = if loading { "…" } else { "♪" };
+                frame.render_widget(
+                    Paragraph::new(Line::styled(
+                        truncate_display(label, interior.width as usize),
+                        Style::default().fg(c_dim()).bg(bg),
+                    )),
+                    Rect::new(interior.x, interior.y, interior.width, 1),
+                );
+            }
+        }
+        EffectiveCover::Ascii => {
+            if let Some(c) = cover.clone() {
+                if let Some(img) = c.image() {
+                    let lines: Vec<Line<'static>> = crate::cover::ascii_art(&img, interior.width, interior.height)
+                        .into_iter()
+                        .map(|l| Line::styled(l, Style::default().fg(c_dim()).bg(bg)))
+                        .collect();
+                    frame.render_widget(Paragraph::new(lines), interior);
+                }
+            } else {
+                let label = if loading { "…" } else { "♪" };
+                frame.render_widget(
+                    Paragraph::new(Line::styled(
+                        truncate_display(label, interior.width as usize),
+                        Style::default().fg(c_dim()).bg(bg),
+                    )),
+                    Rect::new(interior.x, interior.y, interior.width, 1),
+                );
+            }
+        }
+        EffectiveCover::Tile => {
+            let label = if title.is_empty() {
+                "♪".to_string()
+            } else {
+                title.chars().next().unwrap_or('♪').to_string()
+            };
+            let color = if matches!(app.theme.name, "terminal16" | "terminal256") {
+                app.theme.accent
+            } else {
+                cover.as_ref().map(|c| rgb(c.accent)).unwrap_or_else(c_accent)
+            };
+            render_tile(frame, interior, &label, color);
+        }
+        EffectiveCover::Off => {
+            let label = if loading { "…" } else { "♪" };
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    truncate_display(label, interior.width as usize),
+                    Style::default().fg(c_dim()).bg(bg),
+                )),
+                Rect::new(interior.x, interior.y, interior.width, 1),
+            );
+        }
+    }
+    let _ = full;
+}
+
 fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
     frame.render_widget(Block::default().style(panel_style()), area);
     let entries = app.sidebar_entries();
@@ -475,64 +625,82 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
         return;
     }
 
-    let visible = inner.height as usize;
-    let selected_row_pos = rows
-        .iter()
-        .position(|(_, _, ord)| *ord == Some(app.sidebar_selected))
-        .unwrap_or(0);
-    let start = if selected_row_pos >= visible {
-        selected_row_pos + 1 - visible
-    } else {
-        0
-    };
+    // Bottom-left cover footer (current playing song, or hovered/selected song preview).
+    let cover_geom = sidebar_cover_geometry(inner, full);
+    let footer_h = cover_geom.map(|(h, _, _)| h).unwrap_or(0);
+    let visible = inner.height.saturating_sub(footer_h) as usize;
 
-    let y_start = inner.y;
-    for (i, (_row, entry, ord)) in rows.iter().enumerate().skip(start).take(visible) {
-        let y = y_start + (i - start) as u16;
-        let area_y = Rect::new(inner.x, y, inner.width, 1);
-        if entry.header {
-            let text = pad_right(&truncate_display(&entry.label, inner.width as usize), inner.width as usize);
-            frame.render_widget(
-                Paragraph::new(Line::styled(text, Style::default().fg(c_dim()).bg(c_panel()).add_modifier(Modifier::ITALIC))),
-                area_y,
-            );
-            continue;
-        }
-        let ord = ord.unwrap_or(0);
-        let selected = ord == app.sidebar_selected;
-        let current = sidebar_is_current(app, &entry.kind);
-        let hovered = app.pointer_in(area_y);
-        let theme = app.theme;
-        let mut style = Style::default().fg(c_text()).bg(if hovered { c_hover() } else { c_panel() });
-        if current {
-            style = style.fg(theme.accent).add_modifier(Modifier::BOLD);
-        }
-        if selected && app.focus == FocusPane::Sidebar {
-            style = style.bg(theme.selection).fg(c_text()).add_modifier(Modifier::BOLD);
-        } else if selected {
-            style = style.add_modifier(Modifier::BOLD);
-        }
-        if hovered {
-            if !(selected && app.focus == FocusPane::Sidebar) {
-                style = style.bg(c_hover()).fg(if current { theme.accent } else { c_text() });
-            }
-            style = style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
-        }
-
-        let line = if full {
-            let marker = if selected { "▌" } else { " " };
-            let text = format!("{marker}{} {}", entry.icon, entry.label);
-            Line::styled(pad_right(&text, inner.width as usize), style)
+    if visible > 0 {
+        let selected_row_pos = rows
+            .iter()
+            .position(|(_, _, ord)| *ord == Some(app.sidebar_selected))
+            .unwrap_or(0);
+        let start = if selected_row_pos >= visible {
+            selected_row_pos + 1 - visible
         } else {
-            let marker = if selected { "▌" } else { " " };
-            let text = format!("{marker}{}", entry.icon);
-            Line::styled(pad_right(&text, inner.width as usize), style)
+            0
         };
-        frame.render_widget(Paragraph::new(line).style(Style::default().bg(c_panel())), area_y);
-        app.hit_regions.push(HitRegion {
-            rect: Rect::new(inner.x, y, inner.width, 1),
-            action: HitAction::SidebarEntry(ord),
-        });
+
+        let y_start = inner.y;
+        for (i, (_row, entry, ord)) in rows.iter().enumerate().skip(start).take(visible) {
+            let y = y_start + (i - start) as u16;
+            let area_y = Rect::new(inner.x, y, inner.width, 1);
+            if entry.header {
+                let text = pad_right(&truncate_display(&entry.label, inner.width as usize), inner.width as usize);
+                frame.render_widget(
+                    Paragraph::new(Line::styled(text, Style::default().fg(c_dim()).bg(c_panel()).add_modifier(Modifier::ITALIC))),
+                    area_y,
+                );
+                continue;
+            }
+            let ord = ord.unwrap_or(0);
+            let selected = ord == app.sidebar_selected;
+            let current = sidebar_is_current(app, &entry.kind);
+            let hovered = app.pointer_in(area_y);
+            let theme = app.theme;
+            let mut style = Style::default().fg(c_text()).bg(if hovered { c_hover() } else { c_panel() });
+            if current {
+                style = style.fg(theme.accent).add_modifier(Modifier::BOLD);
+            }
+            if selected && app.focus == FocusPane::Sidebar {
+                style = style.bg(theme.selection).fg(c_text()).add_modifier(Modifier::BOLD);
+            } else if selected {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            if hovered {
+                if !(selected && app.focus == FocusPane::Sidebar) {
+                    style = style.bg(c_hover()).fg(if current { theme.accent } else { c_text() });
+                }
+                style = style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+            }
+
+            let line = if full {
+                let marker = if selected { "▌" } else { " " };
+                let text = format!("{marker}{} {}", entry.icon, entry.label);
+                Line::styled(pad_right(&text, inner.width as usize), style)
+            } else {
+                let marker = if selected { "▌" } else { " " };
+                let text = format!("{marker}{}", entry.icon);
+                Line::styled(pad_right(&text, inner.width as usize), style)
+            };
+            frame.render_widget(Paragraph::new(line).style(Style::default().bg(c_panel())), area_y);
+            app.hit_regions.push(HitRegion {
+                rect: Rect::new(inner.x, y, inner.width, 1),
+                action: HitAction::SidebarEntry(ord),
+            });
+        }
+    }
+
+    if let Some((_h, outer, interior)) = cover_geom {
+        if full {
+            frame.render_widget(
+                Block::bordered()
+                    .border_style(Style::default().fg(c_border()).bg(c_panel()))
+                    .style(panel_style()),
+                outer,
+            );
+        }
+        draw_sidebar_cover(frame, app, interior, full);
     }
 }
 
@@ -696,7 +864,7 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         && app.overlay.is_none();
     if kitty_thumb {
         if let Some(c) = &app.cover_loaded {
-            app.cover_plan = Some(KittyPlacement {
+            app.cover_plans.push(KittyPlacement {
                 key: format!("bar:{}:2x1", c.key),
                 png: c.png.clone(),
                 cols: 2,
@@ -883,16 +1051,19 @@ pub fn ensure_scroll(scroll: &mut usize, sel: usize, rows: &[PageRow], height: u
     s
 }
 
-pub fn row_line(row: &PageRow, selected: bool, width: usize, theme: &Theme, hovered: bool) -> Line<'static> {
+pub fn row_line(row: &PageRow, selected: bool, width: usize, theme: &Theme, hovered: bool, playing: bool) -> Line<'static> {
     let width = width.max(4);
     let base_bg = if selected {
         theme.selection
     } else if hovered {
         c_hover()
+    } else if playing {
+        // Whole-row light highlight for the currently playing song.
+        theme.panel_hi
     } else {
         c_bg()
     };
-    let prefix_style = Style::default().fg(if selected { theme.accent } else { c_dim() }).bg(base_bg).add_modifier(Modifier::BOLD);
+    let prefix_style = Style::default().fg(if selected || playing { theme.accent } else { c_dim() }).bg(base_bg).add_modifier(Modifier::BOLD);
     let mut title_mods = Modifier::BOLD;
     if hovered {
         title_mods |= Modifier::UNDERLINED;
@@ -901,8 +1072,8 @@ pub fn row_line(row: &PageRow, selected: bool, width: usize, theme: &Theme, hove
         .fg(c_text())
         .bg(base_bg)
         .add_modifier(title_mods);
-    let sub_style = Style::default().fg(if selected || hovered { c_text() } else { c_muted() }).bg(base_bg);
-    let right_style = Style::default().fg(if selected { theme.accent } else { c_dim() }).bg(base_bg);
+    let sub_style = Style::default().fg(if selected || hovered || playing { c_text() } else { c_muted() }).bg(base_bg);
+    let right_style = Style::default().fg(if selected || playing { theme.accent } else { c_dim() }).bg(base_bg);
 
     let inner = width.saturating_sub(2);
     let mut spans = Vec::new();
@@ -1016,13 +1187,25 @@ pub fn render_rows(
         }
     }
     let theme = app.theme;
+    let current_song = app.player.current_song_id().map(str::to_owned);
     let mut selectable_ordinal = rows.iter().take(scroll).filter(|r| r.is_selectable()).count();
     for (i, row) in rows.iter().skip(scroll).take(height).enumerate() {
         let y = area.y + i as u16;
         let rect = Rect::new(area.x, y, area.width, 1);
         let selected = row.is_selectable() && selectable_ordinal == sel;
         let hovered = row.is_selectable() && app.pointer_in(rect);
-        let line = row_line(row, selected, area.width as usize, &theme, hovered);
+        let playing = current_song.as_deref().map(|cur| match &row.kind {
+            RowKind::Song(id) => id == cur,
+            RowKind::QueueItem(uid) => app
+                .player
+                .queue
+                .iter()
+                .find(|q| &q.uid == uid)
+                .map(|q| q.song_id == cur)
+                .unwrap_or(false),
+            _ => false,
+        }).unwrap_or(false);
+        let line = row_line(row, selected, area.width as usize, &theme, hovered, playing);
         frame.render_widget(Paragraph::new(line).style(base_style()), rect);
         if row.is_selectable() {
             app.hit_regions.push(HitRegion { rect, action: HitAction::PageRow(selectable_ordinal) });
