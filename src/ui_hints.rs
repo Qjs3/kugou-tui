@@ -178,6 +178,40 @@ fn overlay_chips(app: &App) -> Vec<(String, String)> {
             chip("Enter", "保存"),
             chip("Esc", "取消"),
         ],
+        Overlay::CommentEditor(_) => vec![
+            chip("输入", "评论内容"),
+            chip("Ctrl+U", "清空"),
+            chip("Enter", "发表评论"),
+            chip("Esc", "取消"),
+        ],
+        Overlay::Share(_) => vec![chip("Enter", "复制文案（OSC52）"), chip("Esc", "关闭")],
+        Overlay::Login(st) => match st.stage {
+            LoginStage::Menu => vec![
+                chip(v, "选择登录方式"),
+                chip("Enter", "进入 / 查看资料"),
+                chip("Esc", "关闭"),
+            ],
+            LoginStage::Qr => vec![
+                chip("Enter", "模拟扫码并确认"),
+                chip("R", "刷新二维码"),
+                chip("Esc", "关闭"),
+            ],
+            LoginStage::Sms => vec![
+                chip("Tab / ↑/↓", "切换字段/按钮"),
+                chip("输入", "手机号 / 验证码"),
+                chip("Ctrl+U", "清空字段"),
+                chip("Enter", "下一项 / 发送 / 登录"),
+                chip("Esc", "关闭"),
+            ],
+            LoginStage::Email => vec![
+                chip("Tab / ↑/↓", "切换字段/按钮"),
+                chip("输入", "邮箱 / 密码"),
+                chip("Ctrl+U", "清空字段"),
+                chip("Enter", "下一项 / 登录"),
+                chip("Esc", "关闭"),
+            ],
+            LoginStage::Profile => vec![chip("Enter", "退出登录"), chip("Esc", "关闭")],
+        },
     }
 }
 
@@ -297,7 +331,27 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
                 ]
             }
         }
-        Route::Downloads => vec![chip(h, "切页签"), chip("Esc", "返回"), chip("?", "帮助")],
+        Route::Downloads => vec![
+            chip(v, "选择"),
+            chip("Enter", "下载/播放/重试"),
+            chip("C", "暂停/继续"),
+            chip("X / Del", "删除任务"),
+            chip("Esc", "返回"),
+        ],
+        Route::Community => vec![
+            chip(v, "选择"),
+            chip("Enter", "评论/分享/关注/点赞"),
+            chip("N", "写评论"),
+            chip("S", "分享"),
+            chip("X / Del", "删除自己的评论"),
+            chip(h, "切页签"),
+        ],
+        Route::Browse => vec![
+            chip(v, "选择"),
+            chip("Enter", "切换标签/排序/播放"),
+            chip(h, "切页签"),
+            chip("Esc", "返回"),
+        ],
         _ => vec![
             chip(v, "选择"),
             chip("Enter", "播放/打开"),

@@ -2,6 +2,8 @@
 //! orchestration. Rendering lives in `ui.rs` and never performs I/O.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
@@ -11,9 +13,11 @@ use crossterm::event::{KeyEvent, KeyModifiers, MouseButton, MouseEvent};
 use ratatui::layout::Rect;
 
 use crate::audio::{AudioCmd, AudioEvent, AudioHandle};
+use crate::auth::{AuthBackend, AuthSession, AuthState, MockAuth, QrKind, QrPoll};
 use crate::config::{Config, NavMode, Paths, ProviderKind};
 use crate::cover::{decode_cover, effective_protocol, env_claims_kitty, env_claims_truecolor, DecodedCover, EffectiveCover, KittyPlacement};
 use crate::domain::*;
+use crate::download::{part_path, run_download, DownloadEvent};
 use crate::library::Library;
 use crate::lyrics::{parse_lyrics, LyricDoc};
 use crate::player::{Player, PlayerEffect};
@@ -21,6 +25,8 @@ use crate::providers::kugou::{KugouSession, KugouVipApi};
 use crate::providers::MusicProvider;
 use crate::storage::{now_ts, LibraryStore, SqliteStorage};
 use crate::theme::Theme;
+use crate::social::SocialState;
+use crate::sync::{merge_snapshot, snapshot_from, SyncSnapshot};
 use crate::vip::{apply_result, identity_from_parts, perform_claim, should_auto_run, status_text, today_local, MockVipApi};
 
 pub const MIN_WIDTH: u16 = 80;
@@ -42,6 +48,7 @@ pub enum Msg {
     LyricsDone { song_id: String, result: Result<LyricDoc, String> },
     CoverDone { key: String, result: Result<DecodedCover, String> },
     StreamResolved { token: u64, song_id: String, start_ms: u64, result: Result<StreamInfo, String> },
+    Download(DownloadEvent),
     VipDone { identity: String, today: String, result: VipClaimResult, mock_records: Option<Vec<VipRecord>> },
 }
 
@@ -60,6 +67,8 @@ pub enum Route {
     Queue,
     Settings,
     Account,
+    Community,
+    Browse,
     Playlist(String),
     Album(String),
     Artist(String),
@@ -78,6 +87,8 @@ impl Route {
             Route::Queue => "播放队列".into(),
             Route::Settings => "设置".into(),
             Route::Account => "账号与每日 VIP".into(),
+            Route::Community => "社区 · 评论与分享".into(),
+            Route::Browse => "分类浏览".into(),
             Route::Playlist(id) => format!("歌单 · {id}"),
             Route::Album(id) => format!("专辑 · {id}"),
             Route::Artist(id) => format!("歌手 · {id}"),
@@ -179,6 +190,10 @@ pub enum RowKind {
     SearchQuick(String),
     Setting(String),
     Account(String),
+    Download(String),
+    Community(String),
+    Comment(String),
+    Browse(String),
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +242,9 @@ pub enum Overlay {
     AddToPlaylist(AddToPlaylistState),
     PlaylistEditor(PlaylistEditorState),
     Queue(QueueDrawerState),
+    Login(LoginState),
+    CommentEditor(CommentEditorState),
+    Share(ShareState),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +279,93 @@ pub struct PlaylistEditorState {
     pub focus: usize,
     pub cursor: usize,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginStage {
+    Menu,
+    Qr,
+    Sms,
+    Email,
+    Profile,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoginState {
+    pub stage: LoginStage,
+    pub focus: usize,
+    pub phone: String,
+    pub code: String,
+    pub email: String,
+    pub password: String,
+    pub cursor: usize,
+    pub error: Option<String>,
+    pub info: Option<String>,
+    pub qr_rows: Vec<String>,
+    pub qr_url: String,
+    pub qr_ticket: String,
+    pub qr_kind: QrKind,
+}
+
+impl LoginState {
+    pub fn menu(stage: LoginStage) -> Self {
+        Self {
+            stage,
+            focus: 0,
+            phone: String::new(),
+            code: String::new(),
+            email: String::new(),
+            password: String::new(),
+            cursor: 0,
+            error: None,
+            info: None,
+            qr_rows: Vec::new(),
+            qr_url: String::new(),
+            qr_ticket: String::new(),
+            qr_kind: QrKind::Kugou,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CommentEditorState {
+    pub song_id: String,
+    pub text: String,
+    pub cursor: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ShareState {
+    pub song_id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowseSort {
+    Default,
+    Title,
+    Duration,
+    Artist,
+}
+
+impl BrowseSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            BrowseSort::Default => "默认",
+            BrowseSort::Title => "标题",
+            BrowseSort::Duration => "时长",
+            BrowseSort::Artist => "歌手",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            BrowseSort::Default => BrowseSort::Title,
+            BrowseSort::Title => BrowseSort::Duration,
+            BrowseSort::Duration => BrowseSort::Artist,
+            BrowseSort::Artist => BrowseSort::Default,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -440,6 +545,22 @@ pub struct App {
     pub library: Library,
     pub player: Player,
 
+    // offline downloads (P1)
+    pub downloads: Vec<DownloadTask>,
+    pub download_stop: HashMap<String, Arc<AtomicBool>>,
+    pub download_dir: PathBuf,
+    pub preload_inflight: HashSet<String>,
+
+    // P1/P2: auth, social, sync, discovery
+    pub auth: AuthState,
+    pub auth_backend: Arc<dyn AuthBackend>,
+    pub social: SocialState,
+    pub pending_osc52: Option<String>,
+    pub last_sync_at: Option<i64>,
+    pub last_sync_msg: Option<String>,
+    pub browse_tag: Option<String>,
+    pub browse_sort: BrowseSort,
+
     // navigation / focus
     pub route: Route,
     pub back: Vec<Route>,
@@ -458,7 +579,9 @@ pub struct App {
     pub account: ListState,
     pub detail: ListState,
     pub detail_key: String,
-    pub downloads: ListState,
+    pub community: ListState,
+    pub browse: ListState,
+    pub downloads_page: ListState,
     pub search: SearchState,
 
     // now playing
@@ -547,6 +670,30 @@ impl App {
         let truecolor = env_claims_truecolor();
         let cover_protocol = effective_protocol(cfg.ui.cover_protocol, kitty_env, truecolor);
         let sidebar_collapsed = cfg.ui.sidebar_collapsed;
+        let download_dir = paths.data_dir.join("downloads");
+        let mut downloads = store.load_downloads();
+        for t in &mut downloads {
+            if matches!(t.status, DownloadStatus::Running | DownloadStatus::Queued) {
+                t.status = DownloadStatus::Paused;
+                let _ = store.save_download(t);
+            }
+        }
+
+        // P1/P2 account / social / sync state (stored as JSON in meta)
+        let auth: AuthState = store
+            .get_meta("auth_state")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let social: SocialState = store
+            .get_meta("social_state")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let last_sync_at: Option<i64> = store.get_meta("last_sync_at").ok().flatten().and_then(|s| s.parse().ok());
+        let auth_backend: Arc<dyn AuthBackend> = Arc::new(MockAuth);
 
         // VIP state
         let vip_persisted = store.load_vip_persisted();
@@ -585,6 +732,18 @@ impl App {
             hot_searches,
             library,
             player,
+            downloads,
+            download_stop: HashMap::new(),
+            download_dir,
+            preload_inflight: HashSet::new(),
+            auth,
+            auth_backend,
+            social,
+            pending_osc52: None,
+            last_sync_at,
+            last_sync_msg: None,
+            browse_tag: None,
+            browse_sort: BrowseSort::Default,
             route: Route::Home,
             back: Vec::new(),
             forward: Vec::new(),
@@ -600,7 +759,9 @@ impl App {
             account: ListState::default(),
             detail: ListState::default(),
             detail_key: String::new(),
-            downloads: ListState::default(),
+            community: ListState::default(),
+            browse: ListState::default(),
+            downloads_page: ListState::default(),
             search: SearchState::default(),
             lyric: LyricView::default(),
             lyric_scroll: 0,
@@ -838,7 +999,9 @@ impl App {
                 let rows = self.queue_rows();
                 clamp_list(&mut self.queue_page, &rows);
             }
-            Route::Downloads => self.downloads = ListState::default(),
+            Route::Downloads => self.downloads_page = ListState::default(),
+            Route::Community => self.community = ListState::default(),
+            Route::Browse => self.browse = ListState::default(),
             Route::NowPlaying => {}
         }
         self.search_editing_guard();
@@ -1043,6 +1206,7 @@ impl App {
             Msg::LyricsDone { song_id, result } => self.on_lyrics_done(song_id, result),
             Msg::CoverDone { key, result } => self.on_cover_done(key, result),
             Msg::StreamResolved { token, song_id, start_ms, result } => self.on_stream_resolved(token, song_id, start_ms, result),
+            Msg::Download(ev) => self.on_download_event(ev),
             Msg::VipDone { identity, today, result, mock_records } => self.on_vip_done(identity, today, result, mock_records),
         }
     }
@@ -1077,6 +1241,19 @@ impl App {
                         for e in eff {
                             queue.push_back(e);
                         }
+                        continue;
+                    }
+                    // Offline-first: a completed download is played directly from disk.
+                    if let Some(path) = self.local_download_for(&song_id) {
+                        let duration_hint = self.songs.get(&song_id).map(|s| s.duration_ms);
+                        self.audio.send(AudioCmd::Load {
+                            source: path,
+                            start_ms,
+                            duration_hint,
+                            volume: self.player.volume,
+                            muted: self.player.muted,
+                            speed: self.player.speed,
+                        });
                         continue;
                     }
                     let provider = self.provider.clone();
@@ -1115,7 +1292,269 @@ impl App {
         self.viz_bands = vec![0.0; 24];
         self.begin_lyrics(song_id);
         self.ensure_cover_for(song_id);
+        self.preload_next();
         vec![]
+    }
+
+    /// Warm the cache for the next queue entry in the background (audio file
+    /// materialisation / stream URL resolution). Failures are ignored.
+    fn preload_next(&mut self) {
+        let len = self.player.queue.len();
+        if len < 2 {
+            return;
+        }
+        let Some(cur) = self.player.current else { return };
+        let next_idx = (cur + 1) % len;
+        let Some(item) = self.player.queue.get(next_idx) else { return };
+        let sid = item.song_id.clone();
+        if self.preload_inflight.contains(&sid) || !self.player.queue.iter().any(|q| q.song_id == sid) {
+            return;
+        }
+        if self.songs.get(&sid).map(|s| !s.playable).unwrap_or(true) {
+            return;
+        }
+        self.preload_inflight.insert(sid.clone());
+        let provider = self.provider.clone();
+        let quality = self.player.quality;
+        thread::spawn(move || {
+            let _ = provider.resolve_stream(&sid, quality);
+        });
+    }
+
+    fn local_download_for(&self, song_id: &str) -> Option<String> {
+        self.downloads
+            .iter()
+            .find(|d| d.song_id == song_id && d.status == DownloadStatus::Done)
+            .and_then(|d| d.file_path.clone())
+            .filter(|p| Path::new(p).exists())
+    }
+
+    // -----------------------------------------------------------------------
+    // Offline downloads (P1)
+    // -----------------------------------------------------------------------
+
+    fn quality_key(q: Quality) -> &'static str {
+        match q {
+            Quality::Standard => "standard",
+            Quality::High => "high",
+            Quality::Lossless => "lossless",
+        }
+    }
+
+    pub fn download_target(&mut self) {
+        let Some(song_id) = self.favorite_target() else {
+            self.toast("没有可下载的歌曲", false);
+            return;
+        };
+        self.start_download(&song_id, self.player.quality);
+    }
+
+    pub fn start_download(&mut self, song_id: &str, quality: Quality) {
+        let title = self.songs.get(song_id).map(|s| s.title.clone()).unwrap_or_else(|| song_id.to_string());
+        if self.downloads.iter().any(|d| d.song_id == song_id && d.quality == quality && matches!(d.status, DownloadStatus::Queued | DownloadStatus::Running)) {
+            self.toast(format!("《{title}》已在下载中"), false);
+            return;
+        }
+        if let Some(done) = self.downloads.iter().find(|d| d.song_id == song_id && d.quality == quality && d.status == DownloadStatus::Done) {
+            if done.file_path.as_deref().map(|p| Path::new(p).exists()).unwrap_or(false) {
+                self.toast(format!("《{title}》已下载到本地，可直接离线播放"), false);
+                return;
+            }
+        }
+        let now = now_ts();
+        let id = format!("dl_{}_{}", song_id, Self::quality_key(quality));
+        let dest = self.download_dir.join(format!("{}_{}.audio", song_id, Self::quality_key(quality)));
+        let task = DownloadTask {
+            id: id.clone(),
+            song_id: song_id.to_string(),
+            quality,
+            status: DownloadStatus::Queued,
+            bytes_done: 0,
+            bytes_total: self.songs.get(song_id).map(|s| s.duration_ms).map(|_| 0),
+            file_path: Some(dest.to_string_lossy().into_owned()),
+            error: None,
+            retries: 0,
+            created_at: self.downloads.iter().find(|d| d.id == id).map(|d| d.created_at).unwrap_or(now),
+            updated_at: now,
+        };
+        if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == id) {
+            existing.status = DownloadStatus::Queued;
+            existing.bytes_done = 0;
+            existing.bytes_total = None;
+            existing.error = None;
+            existing.updated_at = now;
+        } else {
+            self.downloads.push(task);
+        }
+        if let Some(t) = self.downloads.iter().find(|d| d.id == id) {
+            if let Err(e) = self.store.save_download(t) {
+                self.toast(format!("保存下载任务失败：{e}"), true);
+                return;
+            }
+        }
+        self.spawn_download_worker(id, song_id.to_string(), quality, dest);
+        self.toast(format!("开始下载：{title}（{}）", quality.label()), false);
+    }
+
+    fn spawn_download_worker(&mut self, task_id: String, song_id: String, quality: Quality, dest: PathBuf) {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.download_stop.insert(task_id.clone(), stop.clone());
+        let provider = self.provider.clone();
+        let tx = self.msg_tx.clone();
+        thread::spawn(move || {
+            let source = match provider.resolve_stream(&song_id, quality) {
+                Ok(info) => info.source,
+                Err(e) => {
+                    let _ = tx.send(Msg::Download(DownloadEvent::Failed { task_id, error: e.to_string() }));
+                    return;
+                }
+            };
+            run_download(&task_id, &source, &dest, stop, |ev| {
+                let _ = tx.send(Msg::Download(ev));
+            });
+        });
+    }
+
+    pub fn retry_download(&mut self, task_id: &str) {
+        let Some(task) = self.downloads.iter().find(|d| d.id == task_id).cloned() else {
+            self.toast("下载任务不存在", true);
+            return;
+        };
+        if matches!(task.status, DownloadStatus::Queued | DownloadStatus::Running) {
+            self.toast("正在下载中，请稍候…", false);
+            return;
+        }
+        let Some(dest) = task.file_path.clone().map(PathBuf::from) else {
+            self.toast("下载任务缺少目标路径", true);
+            return;
+        };
+        if let Some(t) = self.downloads.iter_mut().find(|d| d.id == task_id) {
+            t.status = DownloadStatus::Queued;
+            t.error = None;
+            t.retries = t.retries.saturating_add(1);
+            t.updated_at = now_ts();
+        }
+        if let Some(t) = self.downloads.iter().find(|d| d.id == task_id) {
+            let _ = self.store.save_download(t);
+        }
+        self.spawn_download_worker(task_id.to_string(), task.song_id.clone(), task.quality, dest);
+        let title = self.songs.get(&task.song_id).map(|s| s.title.clone()).unwrap_or_else(|| task.song_id.clone());
+        self.toast(format!("继续下载：{title}"), false);
+    }
+
+    pub fn pause_or_resume_download(&mut self, task_id: &str) {
+        let Some(task) = self.downloads.iter().find(|d| d.id == task_id).cloned() else { return };
+        match task.status {
+            DownloadStatus::Running | DownloadStatus::Queued => self.cancel_download(task_id, "已暂停下载（已保留进度，可恢复）"),
+            DownloadStatus::Paused | DownloadStatus::Cancelled | DownloadStatus::Failed => self.retry_download(task_id),
+            DownloadStatus::Done => {
+                if let Some(dest) = task.file_path.as_deref().map(Path::new) {
+                    if let Some(part) = dest.parent().map(|_| part_path(dest)) {
+                        let _ = std::fs::remove_file(part);
+                    }
+                }
+                self.toast("已下载完成，按 Enter 播放", false);
+            }
+        }
+    }
+
+    pub fn cancel_download(&mut self, task_id: &str, msg: &str) {
+        if let Some(stop) = self.download_stop.remove(task_id) {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(t) = self.downloads.iter_mut().find(|d| d.id == task_id) {
+            if matches!(t.status, DownloadStatus::Queued | DownloadStatus::Running) {
+                t.status = DownloadStatus::Cancelled;
+                t.error = None;
+                t.updated_at = now_ts();
+                let _ = self.store.save_download(t);
+            }
+        }
+        self.toast(msg, false);
+    }
+
+    pub fn delete_download(&mut self, task_id: &str) {
+        let Some(task) = self.downloads.iter().find(|d| d.id == task_id).cloned() else { return };
+        if let Some(stop) = self.download_stop.remove(task_id) {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(dest) = task.file_path.as_deref() {
+            let _ = std::fs::remove_file(dest);
+            let _ = std::fs::remove_file(part_path(Path::new(dest)));
+        }
+        self.downloads.retain(|d| d.id != task_id);
+        let _ = self.store.delete_download(task_id);
+        self.clamp_current_selection();
+        self.toast("已删除下载任务及本地文件", false);
+    }
+
+    pub fn play_downloaded(&mut self, task_id: &str) {
+        let Some(task) = self.downloads.iter().find(|d| d.id == task_id).cloned() else { return };
+        if task.status == DownloadStatus::Done {
+            self.play_songs(vec![task.song_id], 0, 0);
+        } else {
+            self.retry_download(task_id);
+        }
+    }
+
+    fn on_download_event(&mut self, ev: DownloadEvent) {
+        match ev {
+            DownloadEvent::Progress { task_id, bytes_done, bytes_total } => {
+                if let Some(t) = self.downloads.iter_mut().find(|d| d.id == task_id) {
+                    if t.status == DownloadStatus::Cancelled {
+                        return;
+                    }
+                    t.status = DownloadStatus::Running;
+                    t.bytes_done = bytes_done;
+                    if bytes_total.is_some() {
+                        t.bytes_total = bytes_total;
+                    }
+                    t.error = None;
+                    t.updated_at = now_ts();
+                    let _ = self.store.save_download(t);
+                }
+            }
+            DownloadEvent::Finished { task_id, path, bytes } => {
+                self.download_stop.remove(&task_id);
+                let mut finished_song: Option<String> = None;
+                if let Some(t) = self.downloads.iter_mut().find(|d| d.id == task_id) {
+                    if t.status == DownloadStatus::Cancelled {
+                        return;
+                    }
+                    t.status = DownloadStatus::Done;
+                    t.bytes_done = bytes;
+                    t.bytes_total = Some(bytes);
+                    t.file_path = Some(path);
+                    t.error = None;
+                    t.updated_at = now_ts();
+                    let _ = self.store.save_download(t);
+                    finished_song = Some(t.song_id.clone());
+                }
+                if let Some(sid) = finished_song {
+                    let title = self.songs.get(&sid).map(|s| s.title.clone()).unwrap_or(sid);
+                    self.toast(format!("下载完成：{title}（Enter 可离线播放）"), false);
+                }
+            }
+            DownloadEvent::Failed { task_id, error } => {
+                self.download_stop.remove(&task_id);
+                let cancelled = self
+                    .downloads
+                    .iter()
+                    .find(|d| d.id == task_id)
+                    .map(|d| d.status == DownloadStatus::Cancelled)
+                    .unwrap_or(false);
+                if cancelled {
+                    return;
+                }
+                if let Some(t) = self.downloads.iter_mut().find(|d| d.id == task_id) {
+                    t.status = DownloadStatus::Failed;
+                    t.error = Some(error.clone());
+                    t.updated_at = now_ts();
+                    let _ = self.store.save_download(t);
+                }
+                self.toast(format!("下载失败：{error}（Enter 重试）"), true);
+            }
+        }
     }
 
     fn on_audio_event(&mut self, ev: AudioEvent) {
@@ -1355,7 +1794,7 @@ impl App {
     pub fn vip_identity(&self) -> Option<String> {
         match self.cfg.provider.kind {
             ProviderKind::Mock => {
-                if self.mock_logged_in {
+                if self.mock_logged_in || self.auth.user.is_some() {
                     Some("mock-daily-user".into())
                 } else {
                     None
@@ -1374,7 +1813,9 @@ impl App {
     pub fn vip_identity_label(&self) -> String {
         match self.cfg.provider.kind {
             ProviderKind::Mock => {
-                if self.mock_logged_in {
+                if let Some(u) = &self.auth.user {
+                    format!("{}（{} · 演示登录）", u.nickname, u.login_kind)
+                } else if self.mock_logged_in {
                     "演示账号 · 云村旅人".into()
                 } else {
                     "未登录（Mock 演示账号）".into()
@@ -1512,20 +1953,358 @@ impl App {
     }
 
     pub fn toggle_mock_login(&mut self) {
+        if self.mock_logged_in || self.auth.user.is_some() {
+            self.logout_auth();
+            return;
+        }
         if self.cfg.provider.kind != ProviderKind::Mock {
             self.toast("当前为酷狗真实模式：请配置 kugou_session.json 或环境变量 KUGOU_USERID/KUGOU_TOKEN", false);
             return;
         }
-        self.mock_logged_in = !self.mock_logged_in;
-        if let Err(e) = self.store.set_meta("mock_logged_in", if self.mock_logged_in { "1" } else { "0" }) {
-            tracing::warn!("save mock login failed: {e}");
+        let session = AuthSession {
+            user: User {
+                id: "mock_daily_user".into(),
+                nickname: "云村旅人".into(),
+                avatar: None,
+                login_kind: "mock_demo".into(),
+                is_guest: false,
+                vip: VipInfo { is_vip: true, label: "概念版 VIP（演示）".into(), expires_at: None, daily_claimed_today: false },
+            },
+            token: "mock-token-demo".into(),
+        };
+        self.apply_auth_session(session, "已登录演示账号：启动/登录时自动领取每日 VIP");
+    }
+
+    // -----------------------------------------------------------------------
+    // Account / login / social / sync (P1/P2)
+    // -----------------------------------------------------------------------
+
+    fn persist_auth(&mut self) {
+        match serde_json::to_string(&self.auth) {
+            Ok(json) => {
+                if let Err(e) = self.store.set_meta("auth_state", &json) {
+                    tracing::warn!("save auth_state failed: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("encode auth_state failed: {e}"),
         }
-        if self.mock_logged_in {
-            self.toast("已登录演示账号：启动/登录时自动领取每日 VIP", false);
-            self.maybe_auto_vip();
+        let _ = self.store.set_meta("mock_logged_in", if self.mock_logged_in { "1" } else { "0" });
+    }
+
+    pub fn apply_auth_session(&mut self, session: AuthSession, toast_msg: &str) {
+        self.auth = AuthState {
+            user: Some(session.user),
+            token: session.token,
+            provider: "mock".into(),
+        };
+        self.mock_logged_in = true;
+        self.persist_auth();
+        self.overlay = None;
+        self.toast(toast_msg.to_string(), false);
+        self.maybe_auto_vip();
+    }
+
+    pub fn logout_auth(&mut self) {
+        self.auth = AuthState::default();
+        self.mock_logged_in = false;
+        self.persist_auth();
+        self.overlay = None;
+        self.toast("已退出登录（本地收藏、歌单与下载不受影响）", false);
+    }
+
+    pub fn open_login_overlay(&mut self) {
+        let stage = if self.auth.user.is_some() { LoginStage::Profile } else { LoginStage::Menu };
+        self.overlay = Some(Overlay::Login(LoginState::menu(stage)));
+    }
+
+    /// Called from the login overlay menu (0 QR, 1 SMS, 2 e-mail, 3 profile).
+    pub fn login_menu_select(&mut self, index: usize) {
+        let kind_label = "演示登录";
+        match index {
+            0 => match self.auth_backend.begin_qr(QrKind::Kugou) {
+                Ok(ticket) => {
+                    let rows = crate::auth::pseudo_qr_rows(&ticket.url, 13);
+                    if let Some(Overlay::Login(st)) = &mut self.overlay {
+                        st.stage = LoginStage::Qr;
+                        st.qr_rows = rows;
+                        st.qr_url = ticket.url.clone();
+                        st.qr_ticket = ticket.ticket;
+                        st.qr_kind = QrKind::Kugou;
+                        st.error = None;
+                        st.info = Some(format!("使用酷狗/微信扫码（{kind_label}）：Enter 模拟已完成扫码并确认"));
+                    }
+                }
+                Err(e) => {
+                    if let Some(Overlay::Login(st)) = &mut self.overlay {
+                        st.error = Some(e);
+                    }
+                }
+            },
+            1 => {
+                if let Some(Overlay::Login(st)) = &mut self.overlay {
+                    *st = LoginState::menu(LoginStage::Sms);
+                    st.info = Some("输入手机号 → Tab 到「发送验证码」→ 输入演示验证码 123456 → 登录".into());
+                }
+            }
+            2 => {
+                if let Some(Overlay::Login(st)) = &mut self.overlay {
+                    *st = LoginState::menu(LoginStage::Email);
+                    st.info = Some("输入邮箱与密码（至少 4 位）→ Tab 到「登录」".into());
+                }
+            }
+            _ => {
+                if self.auth.user.is_some() {
+                    if let Some(Overlay::Login(st)) = &mut self.overlay {
+                        *st = LoginState::menu(LoginStage::Profile);
+                    }
+                } else if let Some(Overlay::Login(st)) = &mut self.overlay {
+                    st.error = Some("尚未登录，请先选择扫码 / 手机号 / 邮箱登录".into());
+                }
+            }
+        }
+    }
+
+    pub fn login_qr_confirm(&mut self) {
+        let Some(Overlay::Login(st)) = self.overlay.clone() else { return };
+        let ticket = crate::auth::QrTicket { ticket: st.qr_ticket.clone(), url: st.qr_url.clone() };
+        match self.auth_backend.poll_qr(&ticket) {
+            Ok(QrPoll::Confirmed(session)) => {
+                let name = session.user.nickname.clone();
+                self.apply_auth_session(session, &format!("扫码登录成功：{name}（演示）"));
+            }
+            Ok(QrPoll::Waiting) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    s.info = Some("等待扫码…".into());
+                }
+            }
+            Ok(QrPoll::Scanned) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    s.info = Some("已扫码，请在手机上确认".into());
+                }
+            }
+            Ok(QrPoll::Expired) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    s.error = Some("二维码已过期，按 R 重新生成".into());
+                }
+            }
+            Err(e) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    s.error = Some(e);
+                }
+            }
+        }
+    }
+
+    pub fn login_send_sms(&mut self) {
+        let Some(Overlay::Login(st)) = self.overlay.clone() else { return };
+        match self.auth_backend.send_sms(&st.phone) {
+            Ok(msg) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    s.info = Some(msg);
+                    s.error = None;
+                }
+            }
+            Err(e) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    s.error = Some(e);
+                    s.info = None;
+                }
+            }
+        }
+    }
+
+    pub fn login_submit_sms(&mut self) {
+        let Some(Overlay::Login(st)) = self.overlay.clone() else { return };
+        match self.auth_backend.login_sms(&st.phone, &st.code) {
+            Ok(session) => {
+                let name = session.user.nickname.clone();
+                self.apply_auth_session(session, &format!("登录成功：{name}（演示）"));
+            }
+            Err(e) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    s.error = Some(e);
+                }
+            }
+        }
+    }
+
+    pub fn login_submit_email(&mut self) {
+        let Some(Overlay::Login(st)) = self.overlay.clone() else { return };
+        match self.auth_backend.login_email(&st.email, &st.password) {
+            Ok(session) => {
+                let name = session.user.nickname.clone();
+                self.apply_auth_session(session, &format!("登录成功：{name}（演示）"));
+            }
+            Err(e) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    s.error = Some(e);
+                }
+            }
+        }
+    }
+
+    pub fn save_social(&mut self) {
+        match serde_json::to_string(&self.social) {
+            Ok(json) => {
+                if let Err(e) = self.store.set_meta("social_state", &json) {
+                    self.toast(format!("保存社区状态失败：{e}"), true);
+                }
+            }
+            Err(e) => self.toast(format!("保存社区状态失败：{e}"), true),
+        }
+    }
+
+    pub fn open_comment_editor(&mut self) {
+        let Some(song_id) = self.favorite_target() else {
+            self.toast("先播放或选中一首歌再发表评论", false);
+            return;
+        };
+        self.overlay = Some(Overlay::CommentEditor(CommentEditorState { song_id, text: String::new(), cursor: 0, error: None }));
+    }
+
+    pub fn submit_comment(&mut self) {
+        let Some(Overlay::CommentEditor(st)) = self.overlay.clone() else { return };
+        let text = st.text.trim().to_string();
+        if text.is_empty() {
+            if let Some(Overlay::CommentEditor(s)) = &mut self.overlay {
+                s.error = Some("评论内容不能为空".into());
+            }
+            return;
+        }
+        let author = self.auth.user.as_ref().map(|u| u.nickname.clone()).unwrap_or_else(|| "我".into());
+        self.social.add_comment(&st.song_id, &author, &text, now_ts());
+        self.save_social();
+        self.overlay = None;
+        self.toast("评论已发布（保存在本地社区数据中）", false);
+        self.clamp_current_selection();
+    }
+
+    pub fn share_text_for(&self, song_id: &str) -> String {
+        let song = self.songs.get(song_id);
+        let title = song.map(|s| s.title.clone()).unwrap_or_else(|| song_id.to_string());
+        let artist = song.map(|s| self.artist_names(s)).unwrap_or_default();
+        let album = song.map(|s| self.album_name(s)).unwrap_or_default();
+        let mut out = format!("正在听《{title}》— {artist}\n专辑：{album}");
+        if self.player.current_song_id() == Some(song_id) && self.lyric.status == LyricStatus::Ready {
+            if let Some(active) = self.lyric.doc.active_index(self.player.position_ms, self.cfg.lyrics.offset_ms) {
+                if let Some(line) = self.lyric.doc.lines.get(active) {
+                    out.push_str(&format!("\n「{}」", line.text));
+                }
+            }
+        }
+        if let Some(s) = song {
+            if !s.tags.is_empty() {
+                out.push_str(&format!("\n标签：{}", s.tags.join(" / ")));
+            }
+        }
+        out.push_str(&format!("\nkgm://song/{song_id}  #kgm 酷狗音乐概念版 TUI"));
+        out
+    }
+
+    pub fn open_share(&mut self) {
+        let Some(song_id) = self.favorite_target() else {
+            self.toast("先播放或选中一首歌再分享", false);
+            return;
+        };
+        let text = self.share_text_for(&song_id);
+        self.overlay = Some(Overlay::Share(ShareState { song_id, text }));
+    }
+
+    pub fn copy_share_to_clipboard(&mut self) {
+        let Some(Overlay::Share(st)) = self.overlay.clone() else { return };
+        self.pending_osc52 = Some(st.text);
+        self.overlay = None;
+        self.toast("分享文案已通过 OSC52 复制到终端剪贴板", false);
+    }
+
+    pub fn toggle_follow_target_artist(&mut self) {
+        let Some(song_id) = self.favorite_target() else {
+            self.toast("先播放或选中一首歌再关注歌手", false);
+            return;
+        };
+        let Some(artist_id) = self.songs.get(&song_id).and_then(|s| s.artist_ids.first().cloned()) else {
+            self.toast("这首歌没有歌手信息", false);
+            return;
+        };
+        let name = self.artists.get(&artist_id).map(|a| a.name.clone()).unwrap_or_else(|| artist_id.clone());
+        let now_following = self.social.toggle_follow(&artist_id);
+        self.save_social();
+        self.toast(if now_following { format!("已关注歌手：{name}") } else { format!("已取消关注：{name}") }, false);
+    }
+
+    pub fn toggle_like_comment(&mut self, comment_id: &str) {
+        let liked = self.social.toggle_like(comment_id);
+        self.save_social();
+        self.toast(if liked { "已点赞评论" } else { "已取消点赞" }, false);
+    }
+
+    pub fn delete_own_comment(&mut self, comment_id: &str) {
+        if self.social.delete_comment(comment_id) {
+            self.save_social();
+            self.clamp_current_selection();
+            self.toast("已删除自己的评论", false);
         } else {
-            self.toast("已退出演示账号", false);
+            self.toast("只能删除自己发表的评论", false);
         }
+    }
+
+    /// Bidirectional merge with the shared folder `<data_dir>/sync/kgm_sync.json`.
+    pub fn sync_now(&mut self) {
+        let sync_dir = self.paths.data_dir.join("sync");
+        let file = sync_dir.join("kgm_sync.json");
+        if let Err(e) = std::fs::create_dir_all(&sync_dir) {
+            self.toast(format!("创建同步目录失败：{e}"), true);
+            return;
+        }
+        let remote: Option<SyncSnapshot> = if file.exists() {
+            match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<SyncSnapshot>(&s).map_err(|e| e.to_string())) {
+                Ok(snap) => Some(snap),
+                Err(e) => {
+                    self.toast(format!("读取云端快照失败（未覆盖远端文件）：{e}"), true);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let mut merged_lib = self.library.clone();
+        let mut merged_social = self.social.clone();
+        let now = now_ts();
+        let stats_text = match &remote {
+            Some(r) => {
+                let stats = merge_snapshot(&mut merged_lib, &mut merged_social, r);
+                stats.summary()
+            }
+            None => "首次同步：已创建云端快照".to_string(),
+        };
+        // Persist merged state atomically enough: save each collection, rollback memory on error.
+        let save_result = (|| -> Result<(), String> {
+            self.store.save_favorites(&merged_lib.favorites)?;
+            self.store.save_playlists(&merged_lib.playlists)?;
+            self.store.save_recent(&merged_lib.recent)?;
+            self.store.save_search_history(&merged_lib.search_history)?;
+            let social_json = serde_json::to_string(&merged_social).map_err(|e| e.to_string())?;
+            self.store.set_meta("social_state", &social_json)?;
+            Ok(())
+        })();
+        if let Err(e) = save_result {
+            self.toast(format!("同步写入本机失败：{e}"), true);
+            return;
+        }
+        self.library = merged_lib;
+        self.social = merged_social;
+        let snap = snapshot_from(&self.library, &self.social, now);
+        let json = serde_json::to_string_pretty(&snap).unwrap_or_default();
+        let tmp = file.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &file)) {
+            self.toast(format!("写入云端快照失败：{e}"), true);
+            return;
+        }
+        self.last_sync_at = Some(now);
+        self.last_sync_msg = Some(stats_text.clone());
+        let _ = self.store.set_meta("last_sync_at", &now.to_string());
+        self.clamp_current_selection();
+        self.toast(format!("同步完成：{stats_text}（{}）", file.display()), false);
     }
 
     // -----------------------------------------------------------------------

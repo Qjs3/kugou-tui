@@ -516,8 +516,27 @@ impl Player {
 
     pub fn cycle_quality(&mut self) -> Vec<PlayerEffect> {
         self.quality = self.quality.next();
-        // Streams are resolved per quality on the next load; the current track keeps playing.
-        vec![PlayerEffect::Toast(format!("音质：{}（下次播放生效）", self.quality.label())), PlayerEffect::Persist]
+        vec![PlayerEffect::Toast(format!("音质：{}（重新解析当前音源）", self.quality.label())), PlayerEffect::Persist]
+    }
+
+    /// Re-resolve and reload the current track at `start_ms` (used when the
+    /// quality changes). Does not emit `TrackChanged` (no duplicate recent play).
+    pub fn reload_current(&mut self, start_ms: u64, autoplay: bool) -> Vec<PlayerEffect> {
+        let Some(i) = self.current else { return vec![] };
+        let uid = self.queue[i].uid.clone();
+        let song_id = self.queue[i].song_id.clone();
+        self.failed.remove(&uid);
+        self.state = PlayerState::Loading { song_id: song_id.clone() };
+        self.position_ms = start_ms.min(if self.duration_ms > 0 { self.duration_ms } else { start_ms });
+        self.load_token += 1;
+        self.loading_since = Some(Instant::now());
+        self.pause_on_start = !autoplay;
+        self.retry_attempt = 0;
+        let _ = uid;
+        vec![
+            PlayerEffect::Load { token: self.load_token, song_id, start_ms: self.position_ms },
+            PlayerEffect::Persist,
+        ]
     }
 
     /// Restore queue + progress from disk. Current track is loaded but paused.

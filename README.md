@@ -26,7 +26,7 @@ KGM_MPV_AO=null cargo run --release -- --audio mpv
 cargo run --release -- --config ./config.example.toml --data-dir /tmp/kgm-data
 cargo run --release -- --print-config
 
-# 5) 自动化测试（104 个测试通过；mpv smoke test 默认 ignored，含 FFmpeg 频谱断言）
+# 5) 自动化测试（123 个测试通过；mpv smoke test 默认 ignored，含 FFmpeg 频谱断言）
 cargo test
 KGM_MPV_AO=null cargo test --test mpv_smoke -- --ignored --nocapture   # 可选：真实 mpv 冒烟
 
@@ -72,20 +72,33 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 
 | 能力 | 状态 |
 |---|---|
-| 音质切换 标准/高品/无损 | `Quality` + `resolve_stream(quality)`；设置页可循环切换，下次解析音源生效 |
+| 音质切换 标准/高品/无损 | `Quality` + `resolve_stream(quality)`；设置页切换后立即在当前位置重新解析并加载当前歌曲（不重复记最近播放，暂停状态保持） |
 | 倍速播放 | 设置页 0.75x–2.0x；Mock / mpv 后端均实现 `set_speed` |
 | 断点续播 | 已实现：启动恢复队列 + 当前曲 + 进度（暂停在断点，`resume_on_start` 可关） |
-| 音频缓存 | Mock 音频首次播放物化到 `$XDG_CACHE_HOME/kugou-tui/mock_audio/` 并复用；封面 / 歌词内存缓存 |
-| 离线下载管理 | 数据模型 `DownloadTask`、`downloads` 表、页面占位已就绪；真实下载 worker 未实现 |
+| 音频缓存 / 预加载 | Mock 音频首次播放物化到 `$XDG_CACHE_HOME/kugou-tui/mock_audio/` 并复用；播放时后台预加载下一首音源；离线下载文件优先播放；封面 / 歌词内存缓存 |
+| 离线下载管理 | 已实现：真实下载 worker（本地复制 + HTTP Range 断点续传）、暂停/继续/取消/重试/删除、SQLite 持久化与重启恢复、离线优先播放、下载页交互与鼠标入口 |
 | 双语歌词 / 歌词偏移 / 逐字高亮 | 已全部实现：逐字与 KRC 时间戳自动逐词着色（已唱=强调色、当前词=反色下划线、未唱=白色）；KRC base64+XOR+zlib 解码与解析（`lyrics::decode_and_parse_krc`） |
 | 音频可视化 | 已实现：Mock 合成频谱；mpv 真实频谱（独立 FFmpeg PCM tap + `rustfft` FFT）；字符柱状 / Braille 点阵（2×4 点/格）/ 彩色色块；`visualizer.fps` 由音频线程统一限帧；无 ffmpeg 时自动降级关闭并提示 |
-| 分类 / 榜单 / 推荐首页 / 新歌 / 专辑 / 歌手页 | 榜单、首页推荐、专辑页、歌手页、标签信息已实现；分类/标签筛选排序/相似推荐接口预留 |
+| 分类 / 榜单 / 推荐首页 / 新歌 / 专辑 / 歌手页 | 榜单、首页推荐/新专辑/相似推荐、专辑页、歌手页、分类浏览页（标签筛选循环 + 默认/标题/时长/歌手排序）已实现；远端分类/标签服务接口预留 |
 | 加入歌单弹层 | 已实现（搜索、复选、新建并加入、确认、乐观更新） |
-| 账户：手机/邮箱/扫码登录入口、资料、多端同步、VIP 领取 | 登录入口为 P1 占位；每日 VIP 已实现 Mock + 真实协议；同步/资料刷新接口预留 |
-| 后台播放 / 锁屏控制 | 终端无锁屏；MPRIS / 媒体键接口预留未接 |
+| 账户：手机/邮箱/扫码登录入口、资料、多端同步、VIP 领取 | 离线 MockAuth 完整实现扫码（伪二维码 + Enter 确认）/短信（123456）/邮箱+密码、个人资料与退出、登录成功自动领 VIP、`AuthState` 持久化；`AuthBackend` 可供真实登录接入；云同步为本地共享目录双向合并；每日 VIP Mock + 真实协议 |
+| 后台播放 / 锁屏控制 | `MediaControls` trait + `NoopMediaControls`（终端默认）+ `RecordingMediaControls`（测试/参考适配器）已实现；MPRIS / SMTC 等桌面 D-Bus 适配器未接 |
 | 封面 Material 动态主题 | 已实现：封面主色量化（偏向饱和主色簇）→ 高饱和强调色 → 相对亮度区间拟合 → WCAG AA 对比度校验（强调色/背景、文字/强调色、强调色2/面板、文字/选中底色 均 ≥ 4.5:1）；设置页「主题」切换并持久化 `follow_cover_theme`，换封面自动换色 |
 
-P2（评论 / 分享 / 关注 / 真实云同步）未实现，仅在文档与类型上预留。
+### P1 / P2 / P3 扩展能力（本轮新增）
+
+> 说明：依赖真实酷狗账号或远端服务的部分（在线曲库/真实扫码短信登录/远端云同步/MPRIS D-Bus）以「真实协议会话文件 + 完整接口 + 离线可运行实现」落地；其余功能均为可直接使用、可自动测试的本地实现，离线即可完整体验。
+
+- **离线下载与缓存（P1）**：`src/download.rs` 实现真实下载 worker —— Mock/已缓存音源按 16KB 分块复制，HTTP(S) 远程流使用 `Range` 断点续传，进度事件约 20/s 回传，支持暂停/取消（保留 `.part`）、恢复/重试、删除任务与文件；任务持久化在 SQLite `downloads` 表，重启时未完成任务自动标记为「已暂停」可恢复；`Shift+D`（或主界面/播放条目标 + `D`）下载选中/当前歌曲（当前音质），下载页（`6`）顶部动作行「下载当前目标歌曲」提供鼠标路径；**离线优先**：已完成下载的歌曲直接从下载文件加载，不经过 Provider；播放时后台预加载下一首音源的缓存/URL；下载页 `Enter` 播放/恢复/重试、`C` 暂停/继续、`X`/`Delete` 删除。`tests/ui_snapshots.rs` 覆盖完整下载→离线播放（删除 Provider 缓存后仍可播放）→删除，以及暂停/恢复/取消；`src/download.rs` 单测覆盖本地复制、进度单调、断点续传、取消与失败。
+- **账号与登录（P1）**：新增 `src/auth.rs`：`AuthBackend` trait + `MockAuth` 完整离线实现 —— 扫码（终端伪二维码 + `Enter` 模拟已扫码确认，`R` 刷新，酷狗/微信入口）、手机号验证码（`Tab` 到「发送验证码」，演示验证码 `123456`，校验手机号）、邮箱 + 密码（合法邮箱 + ≥4 位密码，昵称取前缀）；`AuthState`/会话持久化到 SQLite `meta`（`auth_state`），登录成功后触发每日 VIP 自动领取，个人资料弹层显示昵称/账号 ID/登录方式/会员/关注与评论数，可退出登录；账号页提供直达扫码/短信/邮箱入口与「一键演示登录」。`MockAuth` 单测覆盖三种登录流与确定性身份；`tests/ui_snapshots.rs` 覆盖二维码、个人资料/退出、短信、邮箱、错误提示与登录态持久化。
+- **社区 / 评论 / 分享 / 关注（P2）**：新增 `src/social.rs` 与社区页（侧边栏「社区 / 评论」或 `C`）：每首歌有确定性的演示评论，支持 `N` 写评论（`Overlay::CommentEditor`，Ctrl+U 清空、Enter 发布、Esc 取消）、`Enter` 点赞/取消点赞、`X`/`Delete` 删除自己的评论、关注/取消关注当前歌手、`S` 分享（生成含歌名/歌手/专辑/当前歌词/标签/`kgm://song/<id>` 的文案，`Enter` 通过 OSC52 写入终端剪贴板）；状态（关注、我的评论、点赞）持久化在 `meta.social_state` 并参与云同步。
+- **云同步（P2，真实可用的本地文件夹实现）**：新增 `src/sync.rs`：`SyncSnapshot` + 确定性合并算法（收藏并集、歌单按 `updated_at` 新者胜出/缺失补齐、最近播放按歌曲取最新时间与最大次数、搜索历史按 `(query, kind)` 取最新、关注/点赞/评论并集），只同步用户本地歌单，不导入精选/Mock 歌单；账号页「云同步」与 `<data_dir>/sync/kgm_sync.json` 双向合并并回写，指向 Syncthing/Dropbox 等共享目录即可多设备同步；写入前校验远端 JSON（损坏不覆盖），单测覆盖冲突矩阵与幂等性，UI 测试覆盖真实文件合并与本地 SQLite 回写。
+- **分类浏览 / 推荐首页 / 新专辑 / 相似推荐 / 标签排序（P1）**：新增 `Browse` 页（侧边栏「分类浏览」或 `B`）：标签筛选行按 `Enter` 在「全部 → 各标签」间循环，排序行按 `Enter` 在 默认/标题/时长/歌手 间循环，歌曲行播放；首页新增「新专辑」「相似推荐」（共享标签 ×2、同歌手 ×3、同专辑 ×1 打分取前 4）与「探索 → 分类浏览」入口。测试覆盖标签循环与过滤、四种排序、首页新区块、相似度约束，以及搜索框内输入 `b` 不误触页面切换。
+- **音质热切换 / 预加载（P1 完善）**：设置页「音质」切换后立即在当前进度重新解析并加载当前歌曲（不新增最近播放记录，暂停状态保持暂停）；MockProvider 音源解析与音频缓存物化继续复用，新增下一首预加载。
+- **后台控制接口（P1）**：新增 `src/media_controls.rs`：`MediaControls` trait（`update_now_playing`、`poll_commands`、`backend_name`）、`MediaCommand`、默认 `NoopMediaControls`（终端下直接省略）与测试/参考适配器 `RecordingMediaControls`；桌面端可据此接入 MPRIS / Windows SMTC / macOS Now Playing，不影响 `Player` 核心。
+- **外部服务依赖**：`--provider kugou` 目前仅每日 VIP 走真实接口，在线曲库（搜索/歌单/流地址）仍是 Mock；账号登录（扫码/手机号/邮箱）是离线 MockAuth 演示流；社区评论/关注/同步是本地持久化 + 本地共享目录云同步，不连接远端服务；MPRIS 仅接口与测试适配器。真实酷狗 VIP 接口也未在线账号实测（见第 6 节）。
+
+P2 中依赖远端服务的部分（真实托管云同步/线上评论关注）需要外部接口与授权，当前以上述本地实现 + 接口预留交付。
 
 ### M1 / M2 交互与体验增强（本轮新增）
 
@@ -162,7 +175,7 @@ kugou-tui/
 │   └── lyrics/*.lrc             # 逐行、逐字、翻译、长句、坏歌词样例
 ├── scripts/gen_mock_assets.py   # 重新生成全部 Mock 资源（PIL + ffmpeg）
 ├── examples/dump_screens.rs     # 把界面渲染为文本，便于无终端调试
-├── src/ ...                     # 见上表（约 1.6 万行，含 4 个新模块 theme / viz / ui_hints 等）
+├── src/ ...                     # 含新增模块 auth / download / social / sync / media_controls / theme / viz / ui_hints 等
 └── tests/
     ├── lrc.rs (9)               # 解析 / 偏移 / 译文 / 逐字 / 坏输入 / 内嵌样例
     ├── player.rs (14)           # 模式 / 状态机 / 重试 / 队列 / 恢复 / 缓冲 / 事件竞态
@@ -171,7 +184,7 @@ kugou-tui/
     ├── search.rs (7)            # MockProvider 五类搜索 / 歌词 / 流解析 / 详情 / 封面
     ├── vip_kugou.rs (4)         # 酷狗会话 / 未登录快速失败 / 领取分支矩阵
     ├── viz_fps.rs (1)           # 频谱发出受 visualizer.fps 限帧（10 fps vs 30 fps）
-    ├── ui_snapshots.rs (26)     # 80×24/宽屏 / 端到端播放 / 鼠标点击与悬停 / 弹层 / VIP / Kitty / 导航模式 / 页签 / 提示栏 / 主题 / 逐字高亮 / 可视化样式
+    ├── ui_snapshots.rs (32)     # 80×24/宽屏 / 端到端播放 / 鼠标点击与悬停 / 弹层 / VIP / Kitty / 导航模式 / 页签 / 提示栏 / 主题 / 逐字高亮 / 可视化样式
     └── mpv_smoke.rs (1 ignored) # 真实 mpv 播放 + FFmpeg 频谱冒烟（KGM_MPV_AO=null 本机已跑通）
 ```
 
@@ -231,6 +244,9 @@ kugou-tui/
 | `Home` / `End`、`M` | 曲首 / 曲尾；静音（保留原音量） |
 | `F` / `A` | 红心收藏 / 加入歌单弹层（目标 = 主内容区选中歌曲，否则当前播放歌曲；乐观更新失败回滚并 toast） |
 | `z` / `Shift+Z` | 目标歌曲加入队列末尾 / 下一首播放；鼠标右键歌曲行 = 加入队列末尾 |
+| `D` / `Shift+D` | 下载选中/当前歌曲（当前音质）；下载页（`6`）`Enter` 播放/恢复/重试、`C` 暂停/继续、`X`/`Delete` 删除 |
+| `B` / `C` | `B` 分类浏览（标签/排序）；`C` 社区（评论/分享/关注），社区页 `N` 写评论、`S` 分享、`X`/`Delete` 删除自己的评论 |
+| 账号页（`9`） | 登录弹层（扫码 / 手机号 / 邮箱）、个人资料、云同步、社区入口；演示验证码 `123456`，扫码 `Enter` 模拟确认 |
 | `T` / `V` / `Q` | 双语歌词开关 / 可视化开关 / 队列抽屉 |
 | 正在播放：滚轮或上下导航键 | 手动滚动歌词（暂停跟随并在右栏顶部显示「已暂停跟随 · 按 R 或点击恢复」）；`R` 或点击提示恢复跟随；点击居中歌词行跳到该句并恢复跟随 |
 | 正在播放：点击/拖动底部进度条 | 跳转到对应时间；悬停时滑块变为 `◉` 且已播放粗线/未播放细线提亮；返回用 `Tab` / `Esc` |
@@ -488,7 +504,7 @@ kind = "mock"               # mock | kugou
 - **Material 动态主题**：已实现主色簇量化、强调色/第二强调色/选中底色派生与 WCAG 对比度校验（M2）；`Theme` 仅替换强调色系，后续可让面板/边框也随主色轻微染色并支持多套内置主题。
 - **同步 / 社交（P2）**：`SyncProvider` 接口与云端冲突合并策略待设计；当前数据全在本地 SQLite。
 
-### 测试清单（`cargo test`：104 通过 / 1 ignored）
+### 测试清单（`cargo test`：123 通过 / 1 ignored）
 
 - `tests/lrc.rs`：普通 / 多时间戳 / offset / 译文合并 / 逐字 / 纯音乐 / 无歌词 / 坏时间戳不崩溃 / 内嵌 LRC 样例 / 边界二分。
 - `tests/player.rs`：播放暂停往返、seek clamp、音量与静音还原、顺序到末尾、单曲循环自动 vs 手动、列表循环单曲队列回绕、随机遍历全部且上一首一致、错误重试一次后跳下一首、全部失败停在 `Error` 后 `Space` 重试、不可播直接跳过、过期 token 忽略、队列追加 / 下一首插入 / 移动 / 移除当前 / 清空、恢复断点并暂停、缓冲切换、模式循环、加载中位置事件忽略。

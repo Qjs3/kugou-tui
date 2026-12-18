@@ -151,6 +151,15 @@ pub fn run(cfg: Config, paths: Paths) -> Result<(), String> {
                     let _ = backend.write_all(&bytes);
                     let _ = backend.flush();
                 }
+                // OSC52 clipboard writes are emitted right after the frame (never through ratatui).
+                if let Some(text) = app.pending_osc52.take() {
+                    use base64::Engine;
+                    let payload = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+                    let seq = format!("\x1b]52;c;{payload}\x07");
+                    let backend = terminal.backend_mut();
+                    let _ = backend.write_all(seq.as_bytes());
+                    let _ = backend.flush();
+                }
                 app.dirty = false;
             }
         }

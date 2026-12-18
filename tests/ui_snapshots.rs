@@ -210,14 +210,16 @@ fn every_page_renders_at_80x24_and_wide() {
         (Route::Rank, &["飙升榜", "新歌榜"]),
         (Route::Recent, &["还没有播放记录", "最近播放"]),
         (Route::Favorites, &["还没有喜欢的歌曲"]),
-        (Route::Downloads, &["下载管理", "P1 预留"]),
+        (Route::Downloads, &["下载管理", "下载当前目标歌曲"]),
         (Route::Queue, &["播放队列是空的"]),
         (Route::Settings, &["封面协议", "双语歌词（翻译）", "自动领取每日 VIP"]),
         (Route::Account, &["每日 VIP", "立即领取每日 VIP", "登录演示账号"]),
+        (Route::Community, &["社区 · 评论与分享", "当前没有正在播放的歌曲"]),
+        (Route::Browse, &["分类浏览", "标签筛选：全部", "排序方式：默认", "歌曲（12）"]),
         (Route::Playlist("pl1".into()), &["深夜电台", "夜航船", "精选歌单"]),
         (Route::Album("al1".into()), &["夜航船", "林深"]),
         (Route::Artist("ar1".into()), &["林深", "热门歌曲", "专辑"]),
-        (Route::NowPlaying, &["未在播放", "歌词"]),
+        (Route::NowPlaying, &["未在播放", "专辑封面", "专辑封面"]),
         (Route::Playlist("missing".into()), &["歌单不存在"]),
     ];
     for (route, markers) in routes {
@@ -1125,7 +1127,11 @@ fn sidebar_live_switches_pages_and_topbar_arrows_change_page_tabs() {
     h.key(KeyCode::F(6));
     assert_eq!(h.app.focus, FocusPane::Sidebar);
     h.key(KeyCode::Down);
-    assert_eq!(h.app.route, Route::Recent);
+    assert_eq!(h.app.route, Route::Community, "sidebar now lists Community after Rank");
+    h.key(KeyCode::Down);
+    assert_eq!(h.app.route, Route::Browse);
+    h.key(KeyCode::Up);
+    assert_eq!(h.app.route, Route::Community);
     h.key(KeyCode::Up);
     assert_eq!(h.app.route, Route::Rank);
     // Right enters content; Left returns to content (from sidebar)
@@ -1559,4 +1565,417 @@ fn buffer_text_from_cells(cells: &[ratatui::buffer::Cell], w: u16, h: u16) -> St
         out.push('\n');
     }
     out
+}
+
+#[test]
+fn offline_download_flow_completes_plays_without_provider_and_deletes() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(350);
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    // Shift+D downloads the current/selected song with the current quality
+    h.key(KeyCode::Char('D'));
+    assert_eq!(h.app.downloads.len(), 1);
+    let task_id = h.app.downloads[0].id.clone();
+    h.pump(1_500);
+    let task = h.app.downloads.iter().find(|d| d.id == task_id).expect("download task").clone();
+    assert_eq!(task.status, DownloadStatus::Done, "download should finish: {task:?} err={:?}", task.error);
+    let path = task.file_path.clone().expect("file path");
+    assert!(std::path::Path::new(&path).exists(), "downloaded file missing: {path}");
+    assert!(std::fs::metadata(&path).unwrap().len() > 50_000);
+    // persisted in SQLite
+    let persisted = h.app.store.load_downloads();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].status, DownloadStatus::Done);
+
+    // Downloads page lists the task and the playable action row
+    h.key(KeyCode::Char('6'));
+    assert_eq!(h.app.route, Route::Downloads);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("下载管理"), "downloads page missing:\n{s}");
+    assert!(s.contains("夜航船"), "download task row missing:\n{s}");
+    assert!(s.contains("已完成"), "download status missing:\n{s}");
+
+    // Clear the queue, drop the provider's materialised cache, then play from the
+    // downloaded file: the provider must not need to be called again.
+    let eff = h.app.player.clear_queue();
+    h.app.apply_effects(eff);
+    h.pump(100);
+    let cache_dir = h._tmp.path().join("audio");
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    h.app.play_downloaded(&task_id);
+    h.pump(350);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"));
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    assert!(!cache_dir.exists(), "offline playback must use the downloaded file, not re-resolve through the provider");
+
+    // Deleting the task removes the DB row and the downloaded file
+    h.app.delete_download(&task_id);
+    assert!(h.app.downloads.is_empty());
+    assert!(!std::path::Path::new(&path).exists());
+    assert!(h.app.store.load_downloads().is_empty());
+}
+
+#[test]
+fn download_can_be_paused_resumed_and_cancelled() {
+    let mut h = Harness::new(false);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.key(KeyCode::Char('D'));
+    assert_eq!(h.app.downloads.len(), 1);
+    let task_id = h.app.downloads[0].id.clone();
+    // Let a couple of progress events arrive, then pause via C
+    h.pump(80);
+    h.key(KeyCode::Char('6'));
+    let _ = h.render(80, 24);
+    // select the task row (ordinal 1: after the "download current" action)
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Char('c'));
+    h.pump(80);
+    let t = h.app.downloads.iter().find(|d| d.id == task_id).unwrap().clone();
+    assert!(matches!(t.status, DownloadStatus::Cancelled | DownloadStatus::Done), "unexpected status after pause: {:?}", t.status);
+    if t.status != DownloadStatus::Done {
+        // resume with C again, then wait for completion
+        h.key(KeyCode::Char('c'));
+        h.pump(1_500);
+        let t2 = h.app.downloads.iter().find(|d| d.id == task_id).unwrap().clone();
+        assert_eq!(t2.status, DownloadStatus::Done, "resumed download should complete: {t2:?}");
+    }
+    // delete via X
+    h.key(KeyCode::Char('x'));
+    assert!(h.app.downloads.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// P1/P2: login flows, social, cloud sync, discovery/browse
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mock_auth_qr_sms_email_profile_flows() {
+    let mut h = Harness::new(false);
+
+    // --- QR login (Kugou demo) ---
+    h.app.activate_account("login_qr");
+    assert!(matches!(&h.app.overlay, Some(Overlay::Login(st)) if st.stage == LoginStage::Qr));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("扫码登录（演示二维码）"), "QR modal missing:\n{s}");
+    assert!(s.contains("模拟扫码并确认"), "QR modal controls missing:\n{s}");
+    h.key(KeyCode::Enter);
+    assert!(h.app.overlay.is_none(), "successful QR confirm closes the modal");
+    let user = h.app.auth.user.clone().expect("logged in via QR");
+    assert_eq!(user.nickname, "酷狗演示用户");
+    assert_eq!(user.login_kind, "mock_qr_kugou");
+    assert!(h.app.mock_logged_in);
+    // login triggers the daily VIP claim automatically; let it finish
+    h.pump(1_400);
+    assert_eq!(h.app.vip_persisted.last_status, VipStatus::Success);
+    let saved = h.app.store.get_meta("auth_state").unwrap().unwrap_or_default();
+    assert!(saved.contains("酷狗演示用户"), "auth state persisted: {saved}");
+    h.app.navigate(Route::Account);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("酷狗演示用户"), "account page should show the logged-in user:\n{s}");
+
+    // --- profile modal & logout ---
+    h.app.activate_account("login");
+    assert!(matches!(&h.app.overlay, Some(Overlay::Login(st)) if st.stage == LoginStage::Profile));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("个人资料") && s.contains("账号 ID") && s.contains("退出登录"), "profile modal missing:\n{s}");
+    h.key(KeyCode::Enter);
+    assert!(h.app.auth.user.is_none());
+    assert!(!h.app.mock_logged_in);
+    assert!(h.app.overlay.is_none());
+
+    // --- SMS login ---
+    h.app.activate_account("login_sms");
+    assert!(matches!(&h.app.overlay, Some(Overlay::Login(st)) if st.stage == LoginStage::Sms));
+    for ch in "13800138000".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Tab); // -> code
+    for ch in "123456".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Tab); // -> send button
+    h.key(KeyCode::Enter);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("138****8000") && s.contains("123456"), "SMS hint should show masked phone & demo code:\n{s}");
+    h.key(KeyCode::Tab); // -> login button
+    h.key(KeyCode::Enter);
+    assert!(h.app.overlay.is_none());
+    let user = h.app.auth.user.clone().expect("logged in via SMS");
+    assert_eq!(user.login_kind, "mock_sms");
+    assert_eq!(user.nickname, "手机用户8000");
+    h.app.logout_auth();
+
+    // --- e-mail login + validation error ---
+    h.app.activate_account("login_email");
+    assert!(matches!(&h.app.overlay, Some(Overlay::Login(st)) if st.stage == LoginStage::Email));
+    for ch in "alice@example.com".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Enter); // -> password field
+    for ch in "secret".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Tab); // -> login button
+    h.key(KeyCode::Enter);
+    assert!(h.app.overlay.is_none());
+    let user = h.app.auth.user.clone().expect("logged in via e-mail");
+    assert_eq!(user.nickname, "alice");
+    assert_eq!(user.login_kind, "mock_email");
+
+    h.app.logout_auth();
+    h.app.activate_account("login_email");
+    for ch in "bad".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Enter);
+    for ch in "1234".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Tab);
+    h.key(KeyCode::Enter);
+    assert!(h.app.auth.user.is_none());
+    assert!(matches!(&h.app.overlay, Some(Overlay::Login(st)) if st.error.is_some()), "invalid e-mail should keep modal open with an error");
+    h.key(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+
+    // menu keyboard navigation & one-click demo login still work
+    h.app.activate_account("mock_login");
+    assert!(h.app.mock_logged_in && h.app.auth.user.is_some());
+    h.app.activate_account("mock_login");
+    assert!(!h.app.mock_logged_in && h.app.auth.user.is_none());
+}
+
+#[test]
+fn social_comments_likes_follow_share_and_folder_sync() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(350);
+
+    // C opens the community page for the current song
+    h.key(KeyCode::Char('C'));
+    assert_eq!(h.app.route, Route::Community);
+    let _ = h.render(80, 24);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("社区") && s.contains("夜航船") && s.contains("发表评论"), "community page missing:\n{s}");
+    let seeded = h.app.community_rows().iter().filter(|r| r.is_selectable()).count();
+    assert!(seeded >= 5, "seeded comments should populate the page");
+
+    // Enter on the first row opens the comment editor; type and submit
+    h.key(KeyCode::Char('g'));
+    h.key(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Some(Overlay::CommentEditor(_))));
+    for ch in "  太好听了  ".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Enter);
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.social.user_comments.len(), 1);
+    let own = h.app.social.user_comments[0].clone();
+    assert_eq!(own.text, "太好听了");
+    assert_eq!(own.author, "我");
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("我：太好听了"), "own comment should be listed:\n{s}");
+    let saved = h.app.store.get_meta("social_state").unwrap().unwrap_or_default();
+    assert!(saved.contains("太好听了"), "social state persisted in SQLite meta");
+
+    // select own comment and like it
+    let own_ord = h
+        .app
+        .community_rows()
+        .iter()
+        .filter(|r| r.is_selectable())
+        .position(|r| matches!(&r.kind, RowKind::Comment(id) if id == &own.id))
+        .unwrap();
+    h.key(KeyCode::Char('g'));
+    for _ in 0..own_ord {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Enter);
+    assert!(h.app.social.is_liked(&own.id));
+    assert_eq!(kugou_tui::social::likes_for(&h.app.social, &own), 1);
+    // X deletes own comment
+    h.key(KeyCode::Char('x'));
+    assert!(h.app.social.user_comments.is_empty());
+    assert!(!h.app.social.is_liked(&own.id));
+
+    // follow the artist of the current song
+    h.key(KeyCode::Char('g'));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    assert!(h.app.social.is_following("ar1"), "follow toggled for primary artist");
+
+    // share card + OSC52 handoff
+    h.key(KeyCode::Char('g'));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Some(Overlay::Share(_))));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("分享歌曲") && s.contains("夜航船") && s.contains("kgm://song/s01"), "share card missing:\n{s}");
+    h.key(KeyCode::Enter);
+    assert!(h.app.overlay.is_none());
+    let osc = h.app.pending_osc52.clone().expect("share text queued for OSC52");
+    assert!(osc.contains("正在听《夜航船》"));
+
+    // --- cloud sync: merge with a remote snapshot in the shared folder ---
+    let sync_dir = h._tmp.path().join("data/sync");
+    std::fs::create_dir_all(&sync_dir).unwrap();
+    let remote = kugou_tui::sync::SyncSnapshot {
+        version: 1,
+        exported_at: 5_000,
+        favorites: vec!["s09".into()],
+        playlists: vec![Playlist {
+            id: "remote_pl".into(),
+            name: "另一台设备的歌单".into(),
+            origin: "local".into(),
+            updated_at: 500,
+            created_at: 400,
+            song_ids: vec!["s02".into(), "s03".into()],
+            ..Default::default()
+        }],
+        recent: vec![RecentEntry { song_id: "s09".into(), played_at: 9_999, play_count: 4 }],
+        search_history: vec![SearchHistory { query: "潮汐".into(), kind: SearchKind::All, at: 9_000 }],
+        social: kugou_tui::social::SocialState {
+            following: vec!["ar2".into()],
+            liked_comments: vec!["seed_s01_0".into()],
+            user_comments: vec![kugou_tui::social::Comment {
+                id: "remote_c1".into(),
+                song_id: "s02".into(),
+                author: "另一台设备".into(),
+                text: "来自云端的评论".into(),
+                created_at: 100,
+                base_likes: 0,
+                is_mine: true,
+                is_seed: false,
+            }],
+        },
+    };
+    std::fs::write(sync_dir.join("kgm_sync.json"), serde_json::to_string_pretty(&remote).unwrap()).unwrap();
+    h.app.sync_now();
+    assert!(h.app.library.is_favorite("s09"));
+    assert!(h.app.library.playlists.iter().any(|p| p.id == "remote_pl" && p.song_ids.len() == 2));
+    assert!(h.app.library.recent.iter().any(|r| r.song_id == "s09" && r.played_at == 9_999));
+    assert!(h.app.library.search_history.iter().any(|x| x.query == "潮汐"));
+    assert!(h.app.social.is_following("ar1") && h.app.social.is_following("ar2"));
+    assert!(h.app.social.liked_comments.contains(&"seed_s01_0".to_string()));
+    assert!(h.app.social.user_comments.iter().any(|c| c.id == "remote_c1"));
+    let toast = h.app.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    assert!(toast.contains("同步完成"), "sync toast missing: {toast}");
+    // merged snapshot written back to the shared folder and local DB updated
+    let merged: kugou_tui::sync::SyncSnapshot = serde_json::from_str(&std::fs::read_to_string(sync_dir.join("kgm_sync.json")).unwrap()).unwrap();
+    assert!(merged.favorites.contains(&"s09".to_string()));
+    assert!(merged.social.following.contains(&"ar1".to_string()) && merged.social.following.contains(&"ar2".to_string()));
+    let loaded = h.app.store.load_state().unwrap();
+    assert!(loaded.favorites.contains(&"s09".to_string()));
+    assert!(loaded.playlists.iter().any(|p| p.id == "remote_pl"));
+    // second sync is idempotent for sets
+    h.app.sync_now();
+    assert_eq!(h.app.social.following.iter().filter(|f| *f == "ar2").count(), 1);
+    assert_eq!(h.app.library.playlists.iter().filter(|p| p.id == "remote_pl").count(), 1);
+}
+
+#[test]
+fn browse_page_tags_sorting_home_sections_and_similar_songs() {
+    let mut h = Harness::new(false);
+    // B opens Browse
+    h.key(KeyCode::Char('b'));
+    assert_eq!(h.app.route, Route::Browse);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("分类浏览") && s.contains("标签筛选：全部") && s.contains("排序方式：默认"), "browse page missing:\n{s}");
+    assert_eq!(h.app.browse_rows().iter().filter(|r| matches!(r.kind, RowKind::Song(_))).count(), 12);
+
+    // tag row is selected first: Enter cycles 全部 -> tag0 -> ... -> 全部
+    let tags = h.app.browse_tags();
+    assert!(!tags.is_empty());
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.browse_tag.as_deref(), Some(tags[0].as_str()));
+    let rows = h.app.browse_rows();
+    let filtered: Vec<&str> = rows.iter().filter_map(|r| if let RowKind::Song(id) = &r.kind { Some(id.as_str()) } else { None }).collect();
+    assert!(!filtered.is_empty() && filtered.len() <= 12);
+    for id in &filtered {
+        assert!(h.app.songs[*id].tags.contains(&tags[0]), "song {id} should carry the active tag");
+    }
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains(&format!("标签筛选：{}", tags[0])), "active tag should be shown:\n{s}");
+    // cycle through all remaining tags and back to 全部
+    for _ in 0..tags.len() {
+        h.key(KeyCode::Enter);
+    }
+    assert!(h.app.browse_tag.is_none());
+    assert_eq!(h.app.browse_rows().iter().filter(|r| matches!(r.kind, RowKind::Song(_))).count(), 12);
+
+    // sort row: Enter cycles 默认 -> 标题 -> 时长 -> 歌手 -> 默认
+    h.key(KeyCode::Char('g'));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.browse_sort, BrowseSort::Title);
+    let ids_title: Vec<String> = h
+        .app
+        .browse_rows()
+        .iter()
+        .filter_map(|r| if let RowKind::Song(id) = &r.kind { Some(id.clone()) } else { None })
+        .collect();
+    let mut expected: Vec<&Song> = h.app.songs.values().collect();
+    expected.sort_by(|a, b| a.title.cmp(&b.title));
+    assert_eq!(ids_title, expected.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Char('k')); // move away and back to keep selection on sort row
+    for expected_sort in [BrowseSort::Duration, BrowseSort::Artist, BrowseSort::Default] {
+        h.key(KeyCode::Enter);
+        assert_eq!(h.app.browse_sort, expected_sort);
+    }
+
+    // Home now offers new albums, a Browse entry row and similar recommendations
+    h.app.navigate(Route::Home);
+    let home = h.app.home_rows();
+    assert!(home.iter().any(|r| r.title.contains("新专辑")));
+    assert!(home.iter().filter(|r| matches!(r.kind, RowKind::Album(_))).count() >= 4);
+    assert!(home.iter().any(|r| matches!(&r.kind, RowKind::Browse(id) if id == "open")));
+    assert!(home.iter().any(|r| r.title.contains("相似推荐")));
+    let similar = h.app.similar_songs("s01", 4);
+    assert!(!similar.is_empty() && similar.len() <= 4);
+    assert!(similar.iter().all(|s| s.id != "s01"));
+    let seed = &h.app.songs["s01"];
+    assert!(similar.iter().all(|s| s.tags.iter().any(|t| seed.tags.contains(t)) || s.artist_ids.iter().any(|a| seed.artist_ids.contains(a)) || (s.album_id.is_some() && s.album_id == seed.album_id)));
+
+    // typing 'b' inside the search box must stay literal (does not open Browse)
+    h.app.navigate(Route::Search);
+    h.key(KeyCode::Char('b'));
+    assert_eq!(h.app.search.input, "b");
+    assert_eq!(h.app.route, Route::Search);
+}
+
+#[test]
+fn quality_switch_reloads_same_track_at_same_position_without_duplicate_recent() {
+    use kugou_tui::domain::Quality;
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into(), "s02".into()], 0, 0);
+    h.pump(400);
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    assert_eq!(h.app.player.quality, Quality::High);
+    let before = h.app.player.position_ms;
+    h.app.activate_setting("quality");
+    assert_eq!(h.app.player.quality, Quality::Lossless);
+    assert!(matches!(h.app.player.state, PlayerState::Loading { .. }), "quality change reloads immediately");
+    h.pump(400);
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"));
+    assert!(h.app.player.position_ms >= before, "position should continue from where it was ({before} -> {})", h.app.player.position_ms);
+    let recent = h.app.store.load_state().unwrap().recent;
+    assert_eq!(recent.iter().filter(|r| r.song_id == "s01").count(), 1, "reload must not add a duplicate recent entry");
+    assert_eq!(recent[0].play_count, 1);
+
+    // paused state is preserved across the quality reload
+    let eff = h.app.player.seek(5_000);
+    h.app.apply_effects(eff);
+    h.pump(30);
+    h.key(KeyCode::Char(' '));
+    assert_eq!(h.app.player.state, PlayerState::Paused);
+    h.key(KeyCode::F(2)); // switch to arrows mode for fun; quality action is mode independent
+    h.app.activate_setting("quality"); // Lossless -> Standard
+    assert_eq!(h.app.player.quality, Quality::Standard);
+    h.pump(400);
+    assert_eq!(h.app.player.state, PlayerState::Paused, "paused track must stay paused after quality reload");
+    assert!(h.app.player.position_ms >= 4_900 && h.app.player.position_ms < 6_000, "position after reload: {}", h.app.player.position_ms);
 }

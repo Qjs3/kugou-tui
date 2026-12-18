@@ -37,6 +37,9 @@ pub fn render_overlay(frame: &mut Frame, app: &mut App, area: Rect) {
         Overlay::Queue(state) => render_queue_drawer(frame, app, area, state),
         Overlay::AddToPlaylist(state) => render_add_to_playlist(frame, app, area, state),
         Overlay::PlaylistEditor(state) => render_playlist_editor(frame, app, area, state),
+        Overlay::Login(state) => render_login(frame, app, area, state),
+        Overlay::CommentEditor(state) => render_comment_editor(frame, app, area, state),
+        Overlay::Share(state) => render_share(frame, app, area, state),
     }
 }
 
@@ -110,6 +113,14 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("悬停高亮", "指针移到按钮 / 页签 / 列表行 / 侧边栏 / 歌词行 / 进度条时高亮，离开恢复（设置页可关）"),
         Key("点击", "左键点击按钮 / 行 / 标签 / 歌词行；按住拖动进度条；右键歌曲行加入队列；滚轮滚动"),
         Key("动态主题", "设置页「主题」可切到跟随封面：量化主色 + WCAG 对比度校验（≥ 4.5:1），封面加载后生效"),
+        Header("下载 · 账号 · 社区 · 云同步（P1/P2）"),
+        Key("D / Shift+D", "下载主内容区选中歌曲（或当前播放歌曲），使用当前音质；下载页（6）Enter=播放/恢复/重试，C=暂停/继续，X/Delete=删除任务与文件"),
+        Key("离线优先", "已完成下载的歌曲直接播放下载文件（不经过 Provider）；播放中自动预加载下一首，取消/失败保留 .part 可断点续传"),
+        Key("B / C", "B 打开分类浏览（Enter 切换标签/排序/播放）· C 打开社区（当前歌曲的评论/分享/关注）"),
+        Key("社区页", "N 写评论 · S 分享（弹层中 Enter 通过 OSC52 复制终端剪贴板）· Enter 点赞评论 · X/Delete 删除自己的评论"),
+        Key("登录弹层", "账号页（9）→ 登录：扫码（Enter 模拟确认，R 刷新）、手机号（Tab 到发送，演示验证码 123456）、邮箱+密码（≥4 位）"),
+        Key("云同步", "账号页 → 云同步：与 <data_dir>/sync/kgm_sync.json 双向合并收藏/歌单/最近/搜索历史/关注/评论"),
+        Key("音质切换", "设置页切换音质后立即从当前位置重新解析当前歌曲；暂停状态保持不变"),
         Header("每日 VIP（复刻 e-cells 自动领取）"),
         Key("账号页", "侧边栏「☺」或数字 9：查看登录状态、上次结果、今日记录"),
         Key("Mock", "provider=mock 时可登录演示账号：启动/登录/每 60 秒自动检查并领取"),
@@ -553,6 +564,319 @@ fn render_playlist_editor(frame: &mut Frame, app: &mut App, area: Rect, state: P
         )),
         Rect::new(inner.x, tip_y, inner.width, 1),
     );
+}
+
+// ---------------------------------------------------------------------------
+// Login overlay (P1: QR / SMS / e-mail / profile, Mock flows)
+// ---------------------------------------------------------------------------
+
+fn render_login(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState) {
+    let theme = app.theme;
+    match st.stage {
+        LoginStage::Menu => {
+            let inner = modal(frame, area, 68, 15, "登录 / 账号中心（离线演示）", &theme);
+            if inner.height < 8 {
+                return;
+            }
+            let w = inner.width as usize;
+            let top = inner.y;
+            let items: [(&str, &str); 4] = [
+                ("▣  酷狗 / 微信扫码登录", "终端绘制二维码（演示为伪二维码），Enter 模拟已扫码并确认"),
+                ("☎  手机号验证码登录", "手机号 + 演示验证码 123456；支持发送验证码提示"),
+                ("✉  邮箱 + 密码登录", "合法邮箱 + 至少 4 位密码；昵称取邮箱前缀"),
+                ("👤  我的资料 / 退出登录", "查看当前账号、登录方式、VIP 状态并退出登录"),
+            ];
+            for (i, (title, sub)) in items.iter().enumerate() {
+                let y = top + i as u16;
+                let selected = st.focus == i;
+                let hovered = app.pointer_in(Rect::new(inner.x, y, inner.width, 1));
+                let bg = if selected { theme.selection } else if hovered { C_HOVER } else { C_PANEL };
+                let title_style = Style::default().fg(if selected || hovered { Color::White } else { C_TEXT }).bg(bg).add_modifier(Modifier::BOLD);
+                let sub_style = Style::default().fg(if selected { C_TEXT } else { C_MUTED }).bg(bg);
+                let marker = if selected { "▌ " } else { "  " };
+                let t = truncate_display(&format!("{marker}{title}"), w);
+                let sline = truncate_display(&format!("    {sub}"), w);
+                frame.render_widget(Paragraph::new(Line::styled(pad_right(&t, w), title_style)), Rect::new(inner.x, y, inner.width, 1));
+                if (i as u16 + 1) * 2 + 2 <= inner.height.saturating_sub(2) {
+                    frame.render_widget(Paragraph::new(Line::styled(pad_right(&sline, w), sub_style)), Rect::new(inner.x, y + 1, inner.width, 1));
+                }
+                app.hit_regions.push(HitRegion { rect: Rect::new(inner.x, y, inner.width, 2.min(inner.height.saturating_sub(i as u16))), action: HitAction::OverlayRow(i) });
+                // extra vertical spacer row is folded into the next item's y below
+            }
+            let msg_y = inner.y + inner.height.saturating_sub(3);
+            if let Some(err) = &st.error {
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, msg_y, inner.width, 1));
+            } else {
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display("说明：登录为离线 Mock 演示，不访问真实酷狗账号；真实酷狗会话请使用 kugou_session.json", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, msg_y, inner.width, 1));
+            }
+            let mut b = LineBuild::new(inner.x, inner.y + inner.height - 2, inner.width);
+            b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+            b.plain("   ↑/↓ 或 J/K 选择 · Enter 确认 · Tab 在弹层间切换焦点", Style::default().fg(C_DIM).bg(C_PANEL));
+            frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 1));
+        }
+        LoginStage::Qr => {
+            let inner = modal(frame, area, 66, 21, "扫码登录（演示二维码）", &theme);
+            if inner.height < 12 {
+                return;
+            }
+            let w = inner.width as usize;
+            let qr_rows = if st.qr_rows.is_empty() { crate::auth::pseudo_qr_rows(&st.qr_url, 13) } else { st.qr_rows.clone() };
+            let qr_h = qr_rows.len() as u16;
+            let show_qr = inner.height >= qr_h + 5;
+            let mut y = inner.y;
+            if show_qr {
+                for row in &qr_rows {
+                    let lead = inner.width.saturating_sub(sw(row) as u16) / 2;
+                    let line = Line::styled(format!("{}{}", " ".repeat(lead as usize), row), Style::default().fg(C_TEXT).bg(C_BG));
+                    frame.render_widget(Paragraph::new(line).style(base_style()), Rect::new(inner.x, y, inner.width, 1));
+                    y += 1;
+                }
+            } else {
+                y += 1;
+            }
+            let msg_y = y;
+            let info = st.info.clone().unwrap_or_else(|| "Enter 模拟扫码并确认 · R 刷新二维码 · Esc 关闭".into());
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info, w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, msg_y, inner.width, 1));
+            if let Some(err) = &st.error {
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, msg_y + 1, inner.width, 1));
+            } else {
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("URL: {}", st.qr_url), w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, msg_y + 1, inner.width, 1));
+            }
+            let btn_y = inner.y + inner.height - 2;
+            let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+            b.click(" Enter 模拟扫码确认 ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_qr_confirm".into()));
+            b.plain("  ", panel_style());
+            b.click(" R 刷新 ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_qr_regen".into()));
+            b.plain("  ", panel_style());
+            b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+            frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display("演示二维码不可扫描；Enter 直接模拟手机端已确认。真实酷狗扫码登录协议尚未在线验证。", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
+        }
+        LoginStage::Sms => render_login_sms(frame, app, area, st, theme),
+        LoginStage::Email => render_login_email(frame, app, area, st, theme),
+        LoginStage::Profile => render_login_profile(frame, app, area, st, theme),
+    }
+}
+
+fn input_line_text(text: &str, cursor: usize, focused: bool, mask: bool) -> String {
+    let shown: String = if mask { "•".repeat(text.chars().count()) } else { text.to_string() };
+    if !focused {
+        return shown;
+    }
+    let chars: Vec<char> = shown.chars().collect();
+    let cur = cursor.min(chars.len());
+    format!("{}▏{}", chars[..cur].iter().collect::<String>(), chars[cur..].iter().collect::<String>())
+}
+
+fn render_login_sms(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState, theme: Theme) {
+    let inner = modal(frame, area, 66, 15, "手机号验证码登录（演示）", &theme);
+    if inner.height < 10 {
+        return;
+    }
+    let w = inner.width as usize;
+    let y = inner.y;
+    if let Some(info) = &st.info {
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(info, w), Style::default().fg(C_GOOD).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+    } else {
+        frame.render_widget(Paragraph::new(Line::styled("演示登录：验证码固定为 123456", Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+    }
+    let render_field = |frame: &mut Frame, app: &mut App, row: u16, idx: usize, label: &str, text: &str, cursor: usize, mask: bool, placeholder: &str| {
+        let focused = st.focus == idx;
+        let rect = Rect::new(inner.x, y + row, inner.width, 1);
+        let hovered = app.pointer_in(rect);
+        let mut style = if focused {
+            Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+        };
+        if hovered && !focused {
+            style = style.bg(C_HOVER).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+        }
+        let body = if text.is_empty() && !focused { placeholder.to_string() } else { input_line_text(text, cursor, focused, mask) };
+        let line = format!(" {label}：{body}");
+        frame.render_widget(Paragraph::new(Line::styled(pad_right(&line, w), style)), rect);
+        app.hit_regions.push(HitRegion { rect, action: HitAction::OverlayRow(idx) });
+    };
+    render_field(frame, app, 2, 0, "手机号", &st.phone, st.cursor, false, "例如 13800138000");
+    render_field(frame, app, 3, 1, "验证码", &st.code, st.cursor, false, "6 位数字（演示 123456）");
+    // buttons
+    let mut yb = y + 5;
+    for (idx, label, id, hot) in [(2usize, " 发送验证码 ", "login_send_sms", false), (3usize, " 登录 ", "login_submit_sms", true)] {
+        let focus = st.focus == idx;
+        let style = if focus {
+            if hot { Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD) }
+        } else {
+            Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+        };
+        let mut b = LineBuild::new(inner.x, yb, inner.width);
+        b.click(label, style, app, HitAction::OverlayButton(id.into()));
+        frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, yb, inner.width, 1));
+        yb += 1;
+    }
+    if let Some(err) = &st.error {
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, yb, inner.width, 1));
+    }
+    let btn_y = inner.y + inner.height - 2;
+    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+    b.plain("   Tab / ↑↓ 切换字段与按钮 · Enter 下一项/触发 · Ctrl+U 清空字段", Style::default().fg(C_DIM).bg(C_PANEL));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
+}
+
+fn render_login_email(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState, theme: Theme) {
+    let inner = modal(frame, area, 66, 13, "邮箱登录（演示）", &theme);
+    if inner.height < 9 {
+        return;
+    }
+    let w = inner.width as usize;
+    let y = inner.y;
+    if let Some(info) = &st.info {
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(info, w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+    } else {
+        frame.render_widget(Paragraph::new(Line::styled("演示登录：任意合法邮箱 + 至少 4 位密码", Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+    }
+    let fields: [(usize, &str, &str, bool, &str); 2] = [
+        (0, "邮箱", st.email.as_str(), false, "name@example.com"),
+        (1, "密码", st.password.as_str(), true, "至少 4 位"),
+    ];
+    let mut row = 2u16;
+    for (idx, label, text, mask, placeholder) in fields {
+        let focused = st.focus == idx;
+        let rect = Rect::new(inner.x, y + row, inner.width, 1);
+        let hovered = app.pointer_in(rect);
+        let mut style = if focused { Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD) } else { Style::default().fg(C_TEXT).bg(C_PANEL_HI) };
+        if hovered && !focused {
+            style = style.bg(C_HOVER).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+        }
+        let body = if text.is_empty() && !focused { placeholder.to_string() } else { input_line_text(text, st.cursor, focused, mask) };
+        frame.render_widget(Paragraph::new(Line::styled(pad_right(&format!(" {label}：{body}"), w), style)), rect);
+        app.hit_regions.push(HitRegion { rect, action: HitAction::OverlayRow(idx) });
+        row += 1;
+    }
+    row += 1;
+    let focus_btn = st.focus == 2;
+    let style = if focus_btn { Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(C_TEXT).bg(C_PANEL_HI) };
+    let mut b = LineBuild::new(inner.x, y + row, inner.width);
+    b.click(" 登录 ", style, app, HitAction::OverlayButton("login_submit_email".into()));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, y + row, inner.width, 1));
+    if let Some(err) = &st.error {
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y + row + 1, inner.width, 1));
+    }
+    let btn_y = inner.y + inner.height - 2;
+    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+    b.plain("   Tab / ↑↓ 切换字段与按钮 · Enter 下一项/登录 · Ctrl+U 清空字段", Style::default().fg(C_DIM).bg(C_PANEL));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
+}
+
+fn render_login_profile(frame: &mut Frame, app: &mut App, area: Rect, _st: LoginState, theme: Theme) {
+    let inner = modal(frame, area, 64, 13, "个人资料", &theme);
+    if inner.height < 9 {
+        return;
+    }
+    let w = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Some(u) = &app.auth.user {
+        lines.push(Line::styled(format!("昵称：{}", u.nickname), Style::default().fg(C_TEXT).bg(C_PANEL).add_modifier(Modifier::BOLD)));
+        lines.push(Line::styled(format!("账号 ID：{}", u.id), Style::default().fg(C_MUTED).bg(C_PANEL)));
+        lines.push(Line::styled(format!("登录方式：{} · 会话提供方：{}", u.login_kind, if app.auth.provider.is_empty() { "mock" } else { &app.auth.provider }), Style::default().fg(C_MUTED).bg(C_PANEL)));
+        lines.push(Line::styled(format!("会员状态：{} · {}", if u.vip.is_vip { "VIP" } else { "普通用户" }, u.vip.label), Style::default().fg(theme.accent2).bg(C_PANEL)));
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(format!("关注歌手：{} 位 · 我的评论：{} 条", app.social.following.len(), app.social.user_comments.len()), Style::default().fg(C_MUTED).bg(C_PANEL)));
+        lines.push(Line::styled(format!("每日 VIP：{} · 自动领取：{}", app.vip_status_line(), if app.vip_persisted.auto_enabled { "开" } else { "关" }), Style::default().fg(C_MUTED).bg(C_PANEL)));
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(truncate_display(&format!("Token：{}…", app.auth.token.chars().take(14).collect::<String>()), w), Style::default().fg(C_DIM).bg(C_PANEL)));
+    } else {
+        lines.push(Line::styled("未登录", Style::default().fg(C_MUTED).bg(C_PANEL).add_modifier(Modifier::BOLD)));
+    }
+    frame.render_widget(Paragraph::new(lines).style(panel_style()), Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(4)));
+    let btn_y = inner.y + inner.height - 2;
+    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+    b.click(" 退出登录 (Enter) ", Style::default().fg(C_DARK).bg(C_ERROR).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_logout".into()));
+    b.plain("  ", panel_style());
+    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
+    frame.render_widget(Paragraph::new(Line::styled(truncate_display("登录为离线 Mock 演示；真实酷狗账号仍通过 kugou_session.json 提供每日 VIP 会话。", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
+}
+
+// ---------------------------------------------------------------------------
+// Comment editor & share card (P2 social)
+// ---------------------------------------------------------------------------
+
+fn render_comment_editor(frame: &mut Frame, app: &mut App, area: Rect, st: CommentEditorState) {
+    let title = app.songs.get(&st.song_id).map(|s| format!("发表评论 · {}", s.title)).unwrap_or_else(|| "发表评论".into());
+    let inner = modal(frame, area, 68, 10, &title, &app.theme);
+    if inner.height < 6 {
+        return;
+    }
+    let w = inner.width as usize;
+    let theme = app.theme;
+    let author = app.auth.user.as_ref().map(|u| u.nickname.clone()).unwrap_or_else(|| "我".into());
+    frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("以「{author}」的身份发表 · 评论保存在本地社区数据并参与云同步"), w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, inner.y, inner.width, 1));
+    let field_rect = Rect::new(inner.x, inner.y + 2, inner.width, 1);
+    let hovered = app.pointer_in(field_rect);
+    let style = if hovered {
+        Style::default().fg(C_TEXT).bg(C_HOVER).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+    };
+    let shown = if st.text.is_empty() { "▏".to_string() } else { input_line_text(&st.text, st.cursor, true, false) };
+    frame.render_widget(Paragraph::new(Line::styled(pad_right(&format!(" {shown}"), w), style)), field_rect);
+    if let Some(err) = &st.error {
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, inner.y + 4, inner.width, 1));
+    } else {
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display("输入评论内容 · Ctrl+U 清空 · Enter 发表 · Esc 取消", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + 4, inner.width, 1));
+    }
+    let btn_y = inner.y + inner.height - 2;
+    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+    b.click(" 发表 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("comment_submit".into()));
+    b.plain("  ", panel_style());
+    b.click(" 取消 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("comment_cancel".into()));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
+}
+
+fn render_share(frame: &mut Frame, app: &mut App, area: Rect, st: ShareState) {
+    let inner = modal(frame, area, 68, 15, "分享歌曲", &app.theme);
+    if inner.height < 8 {
+        return;
+    }
+    let w = inner.width as usize;
+    let theme = app.theme;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for raw in st.text.lines() {
+        for part in wrap_centered_public(raw, w) {
+            lines.push(Line::styled(part, Style::default().fg(C_TEXT).bg(C_PANEL)));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).style(panel_style()), Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(5)));
+    frame.render_widget(Paragraph::new(Line::styled(truncate_display("Enter 通过 OSC52 复制到终端剪贴板（需要终端支持）；也可手动选中上方文案复制", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + inner.height - 4, inner.width, 1));
+    let btn_y = inner.y + inner.height - 3;
+    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+    b.click(" 复制到剪贴板 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("share_copy".into()));
+    b.plain("  ", panel_style());
+    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("share_close".into()));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
+}
+
+/// Simple word wrapper shared with the share card.
+fn wrap_centered_public(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let add = if cur.is_empty() { sw(word) } else { sw(word) + 1 };
+        if !cur.is_empty() && sw(&cur) + add > width {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------

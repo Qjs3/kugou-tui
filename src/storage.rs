@@ -323,6 +323,89 @@ impl SqliteStorage {
     }
 }
 
+impl SqliteStorage {
+    pub fn load_downloads(&self) -> Vec<DownloadTask> {
+        let Ok(conn) = self.conn.lock() else { return vec![] };
+        let mut out = Vec::new();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, song_id, quality, status, bytes_done, bytes_total, file_path, error, retries, created_at, updated_at
+             FROM downloads ORDER BY created_at ASC",
+        ) else {
+            return out;
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
+                r.get::<_, i64>(10)?,
+            ))
+        }) else {
+            return out;
+        };
+        for row in rows.flatten() {
+            let (id, song_id, quality, status, bytes_done, bytes_total, file_path, error, retries, created_at, updated_at) = row;
+            out.push(DownloadTask {
+                id,
+                song_id,
+                quality: serde_json::from_value(serde_json::Value::String(quality)).unwrap_or_default(),
+                status: serde_json::from_value(serde_json::Value::String(status)).unwrap_or_default(),
+                bytes_done: bytes_done.max(0) as u64,
+                bytes_total: bytes_total.map(|v| v.max(0) as u64),
+                file_path,
+                error,
+                retries: retries.max(0) as u8,
+                created_at,
+                updated_at,
+            });
+        }
+        out
+    }
+
+    pub fn save_download(&self, t: &DownloadTask) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let quality = serde_json::to_value(t.quality).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "high".into());
+        let status = serde_json::to_value(t.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "queued".into());
+        conn.execute(
+            "INSERT INTO downloads(id, song_id, quality, status, bytes_done, bytes_total, file_path, error, retries, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+                song_id = excluded.song_id, quality = excluded.quality, status = excluded.status,
+                bytes_done = excluded.bytes_done, bytes_total = excluded.bytes_total,
+                file_path = excluded.file_path, error = excluded.error, retries = excluded.retries,
+                updated_at = excluded.updated_at",
+            params![
+                t.id,
+                t.song_id,
+                quality,
+                status,
+                t.bytes_done as i64,
+                t.bytes_total.map(|v| v as i64),
+                t.file_path,
+                t.error,
+                t.retries as i64,
+                t.created_at,
+                t.updated_at
+            ],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn delete_download(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        conn.execute("DELETE FROM downloads WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
+    }
+}
+
 fn err(e: rusqlite::Error) -> String {
     format!("数据库错误: {e}")
 }

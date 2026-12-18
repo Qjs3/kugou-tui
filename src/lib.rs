@@ -6,6 +6,7 @@
 //! terminal; the full app can be rendered into ratatui's `TestBackend`.
 
 pub mod app;
+pub mod auth;
 pub mod app_input;
 pub mod app_rows;
 pub mod audio;
@@ -13,12 +14,16 @@ pub mod cli;
 pub mod config;
 pub mod cover;
 pub mod domain;
+pub mod download;
 pub mod library;
 pub mod lyrics;
+pub mod media_controls;
 pub mod player;
 pub mod providers;
 pub mod runtime;
+pub mod social;
 pub mod storage;
+pub mod sync;
 pub mod theme;
 pub mod ui;
 pub mod ui_hints;

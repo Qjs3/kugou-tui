@@ -6,6 +6,7 @@ use chrono::TimeZone;
 use crate::app::*;
 use crate::cover::effective_protocol;
 use crate::domain::*;
+use crate::social;
 
 impl App {
     // -----------------------------------------------------------------------
@@ -17,6 +18,8 @@ impl App {
             SidebarEntry { kind: SidebarKind::Nav(Route::Home), icon: "◆", label: "发现 / 首页".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Search), icon: "⌕", label: "搜索".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Rank), icon: "♛", label: "排行榜".into(), header: false, local_playlist: false },
+            SidebarEntry { kind: SidebarKind::Nav(Route::Community), icon: "💬", label: "社区 / 评论".into(), header: false, local_playlist: false },
+            SidebarEntry { kind: SidebarKind::Nav(Route::Browse), icon: "🏷", label: "分类浏览".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Recent), icon: "◷", label: "最近播放".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Favorites), icon: "♥", label: "我的收藏".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Downloads), icon: "↓", label: "下载管理".into(), header: false, local_playlist: false },
@@ -150,6 +153,18 @@ impl App {
                 rows.push(r);
             }
         }
+        rows.push(PageRow::header("新专辑"));
+        let mut albums: Vec<&Album> = self.albums.values().collect();
+        albums.sort_by(|a, b| b.release_date.cmp(&a.release_date).then(a.name.cmp(&b.name)));
+        for al in albums.into_iter().take(4) {
+            let names: Vec<&str> = al.artist_ids.iter().filter_map(|id| self.artists.get(id).map(|a| a.name.as_str())).collect();
+            rows.push(PageRow::selectable(
+                RowKind::Album(al.id.clone()),
+                format!("💿  {}", al.name),
+                format!("{} · {} 首", names.join(" / "), al.song_ids.len()),
+                al.release_date.clone().unwrap_or_default(),
+            ));
+        }
         rows.push(PageRow::header("排行榜"));
         for c in &self.charts {
             rows.push(PageRow::selectable(
@@ -159,6 +174,20 @@ impl App {
                 format!("{} 首", c.song_ids.len()),
             ));
         }
+        rows.push(PageRow::header("相似推荐"));
+        let seed = self.player.current_song_id().map(str::to_owned).unwrap_or_else(|| "s01".into());
+        for s in self.similar_songs(&seed, 4) {
+            if let Some(r) = self.song_row(&s.id, None) {
+                rows.push(r);
+            }
+        }
+        rows.push(PageRow::header("探索"));
+        rows.push(PageRow::selectable(
+            RowKind::Browse("open".into()),
+            "🏷  分类浏览 · 标签筛选与排序",
+            "按标签过滤歌曲，并按默认 / 标题 / 时长 / 歌手排序；也可以按 B 进入",
+            "Enter".to_string(),
+        ));
         let recent: Vec<&RecentEntry> = self.library.recent.iter().take(4).collect();
         if !recent.is_empty() {
             rows.push(PageRow::header("最近播放"));
@@ -293,12 +322,206 @@ impl App {
         rows
     }
 
+    fn download_status_text(t: &DownloadTask) -> String {
+        match t.status {
+            DownloadStatus::Queued => "排队中".to_string(),
+            DownloadStatus::Running => {
+                if let Some(total) = t.bytes_total.filter(|v| *v > 0) {
+                    format!("下载中 {}%", ((t.bytes_done as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u32)
+                } else {
+                    format!("下载中 {} KB", t.bytes_done / 1024)
+                }
+            }
+            DownloadStatus::Paused => "已暂停（可恢复）".to_string(),
+            DownloadStatus::Done => "已完成 · Enter 播放".to_string(),
+            DownloadStatus::Failed => "失败 · Enter 重试".to_string(),
+            DownloadStatus::Cancelled => "已取消 · Enter 恢复".to_string(),
+        }
+    }
+
     pub fn downloads_rows(&self) -> Vec<PageRow> {
-        vec![
-            PageRow::header("下载管理"),
-            PageRow::header("P1 预留：离线下载、断点续传、音质选择与下载队列将在此管理。"),
-            PageRow::header("当前版本尚未启用下载任务（DownloadTask 数据模型与 downloads 表已就绪，接口见 README）。"),
-        ]
+        let mut rows = Vec::new();
+        rows.push(PageRow::header(format!("下载管理 · 离线目录：{}", self.download_dir.display())));
+        let target_title = self
+            .player
+            .current_song_id()
+            .and_then(|id| self.songs.get(id).map(|s| s.title.clone()))
+            .unwrap_or_else(|| "当前未在播放（会下载主内容区选中的歌曲）".into());
+        rows.push(PageRow::selectable(
+            RowKind::Download("current".into()),
+            "＋ 下载当前目标歌曲（Shift+D）",
+            format!("目标：{} · 音质：{} · Mock 为本地复制，远程流走 Range 断点续传", target_title, self.player.quality.label()),
+            "开始下载".to_string(),
+        ));
+        if self.downloads.is_empty() {
+            rows.push(PageRow::header("暂无下载任务 · 在任意页面选中歌曲按 Shift+D，或在上方选择下载当前歌曲"));
+        } else {
+            rows.push(PageRow::header("下载任务（Enter：播放/恢复/重试 · C：暂停/继续 · X/Delete：删除任务与文件）"));
+            for t in &self.downloads {
+                let title = self.songs.get(&t.song_id).map(|s| s.title.clone()).unwrap_or_else(|| t.song_id.clone());
+                let total = t.bytes_total.filter(|v| *v > 0);
+                let size = match total {
+                    Some(tot) => format!("{} KB / {} KB", t.bytes_done / 1024, tot / 1024),
+                    None => format!("{} KB", t.bytes_done / 1024),
+                };
+                let mut subtitle = format!("{} · {} · {}", self.player.quality.label(), size, self.download_dir.display());
+                let _ = &mut subtitle;
+                let sub = match &t.error {
+                    Some(e) if t.status == DownloadStatus::Failed => format!("{} · {} · 错误：{}", t.quality.label(), size, e),
+                    _ => format!("{} · {}", t.quality.label(), size),
+                };
+                let icon = match t.status {
+                    DownloadStatus::Queued => "◌",
+                    DownloadStatus::Running => "↓",
+                    DownloadStatus::Paused => "⏸",
+                    DownloadStatus::Done => "✓",
+                    DownloadStatus::Failed => "⚠",
+                    DownloadStatus::Cancelled => "✕",
+                };
+                rows.push(PageRow::selectable(
+                    RowKind::Download(t.id.clone()),
+                    format!("{icon} {title}"),
+                    sub,
+                    Self::download_status_text(t),
+                ));
+            }
+        }
+        rows
+    }
+
+    /// Similar songs in the local catalogue: shared tags (2 pts each), same artist
+    /// (3 pts), same album (1 pt). Excludes the seed song itself.
+    pub fn similar_songs(&self, seed_id: &str, limit: usize) -> Vec<Song> {
+        let Some(seed) = self.songs.get(seed_id) else {
+            return Vec::new();
+        };
+        let mut scored: Vec<(i32, String, Song)> = Vec::new();
+        for s in self.songs.values() {
+            if s.id == seed.id {
+                continue;
+            }
+            let mut score = 0;
+            for t in &s.tags {
+                if seed.tags.contains(t) {
+                    score += 2;
+                }
+            }
+            if s.artist_ids.iter().any(|a| seed.artist_ids.contains(a)) {
+                score += 3;
+            }
+            if s.album_id.is_some() && s.album_id == seed.album_id {
+                score += 1;
+            }
+            if score > 0 {
+                scored.push((score, s.id.clone(), s.clone()));
+            }
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().take(limit).map(|(_, _, s)| s).collect()
+    }
+
+    pub fn browse_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = self.songs.values().flat_map(|s| s.tags.iter().cloned()).collect();
+        tags.sort();
+        tags.dedup();
+        tags
+    }
+
+    pub fn browse_rows(&self) -> Vec<PageRow> {
+        let tags = self.browse_tags();
+        let mut rows = Vec::new();
+        rows.push(PageRow::header("分类浏览 · 标签筛选与排序"));
+        let tag_label = self.browse_tag.clone().unwrap_or_else(|| "全部".into());
+        rows.push(PageRow::selectable(
+            RowKind::Browse("tag".into()),
+            format!("🏷  标签筛选：{tag_label}"),
+            format!("Enter 在 全部 → {} 间循环；当前共 {} 个标签", tags.join(" → "), tags.len()),
+            "切换".to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Browse("sort".into()),
+            format!("↕  排序方式：{}", self.browse_sort.label()),
+            "默认（曲库顺序）/ 标题 / 时长 / 歌手；Enter 循环切换".to_string(),
+            "切换".to_string(),
+        ));
+        let mut songs: Vec<&Song> = self
+            .songs
+            .values()
+            .filter(|s| match &self.browse_tag {
+                Some(t) => s.tags.iter().any(|x| x == t),
+                None => true,
+            })
+            .collect();
+        match self.browse_sort {
+            BrowseSort::Default => songs.sort_by(|a, b| a.id.cmp(&b.id)),
+            BrowseSort::Title => songs.sort_by(|a, b| a.title.cmp(&b.title)),
+            BrowseSort::Duration => songs.sort_by(|a, b| a.duration_ms.cmp(&b.duration_ms)),
+            BrowseSort::Artist => songs.sort_by(|a, b| self.artist_names(a).cmp(&self.artist_names(b)).then(a.title.cmp(&b.title))),
+        }
+        rows.push(PageRow::header(format!("歌曲（{}）", songs.len())));
+        if songs.is_empty() {
+            rows.push(PageRow::header("没有符合该标签的歌曲，按 Enter 切换标签"));
+        }
+        for s in songs {
+            if let Some(r) = self.song_row(&s.id, None) {
+                rows.push(r);
+            }
+        }
+        rows
+    }
+
+    pub fn community_rows(&self) -> Vec<PageRow> {
+        let Some(song_id) = self.player.current_song_id() else {
+            return vec![
+                PageRow::header("社区 · 评论与分享"),
+                PageRow::header("当前没有正在播放的歌曲"),
+                PageRow::header("先播放或选中一首歌，再回到这里发表评论、点赞、关注歌手与分享"),
+            ];
+        };
+        let Some(song) = self.songs.get(song_id) else {
+            return vec![PageRow::header("社区 · 歌曲信息缺失")];
+        };
+        let artist_id = song.artist_ids.first().cloned();
+        let artist_name = artist_id.as_ref().and_then(|id| self.artists.get(id)).map(|a| a.name.clone()).unwrap_or_else(|| "未知歌手".into());
+        let following = artist_id.as_ref().map(|id| self.social.is_following(id)).unwrap_or(false);
+        let mut rows = Vec::new();
+        rows.push(PageRow::header(format!("社区 · 《{}》— {}", song.title, artist_name)));
+        rows.push(PageRow::selectable(
+            RowKind::Community("comment".into()),
+            "✍  发表评论",
+            format!("当前身份：{} · 评论保存在本地社区数据，可同步", self.auth.user.as_ref().map(|u| u.nickname.clone()).unwrap_or_else(|| "我（未登录）".into())),
+            "Enter".to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Community("share".into()),
+            "↗  分享当前歌曲",
+            "生成分享文案（歌名/歌手/专辑/当前歌词/标签/链接）；Enter 后可用 OSC52 复制到剪贴板",
+            "Enter".to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Community("follow".into()),
+            if following { format!("✓ 已关注歌手：{artist_name}") } else { format!("＋ 关注歌手：{artist_name}") },
+            "Enter 关注 / 取消关注（保存在本地社交状态）",
+            if following { "已关注" } else { "关注" }.to_string(),
+        ));
+        let comments = social::comments_for(&self.social, song);
+        rows.push(PageRow::header(format!("评论（{}）· Enter 点赞 · X/Delete 删除自己的评论", comments.len())));
+        for c in &comments {
+            let liked = self.social.is_liked(&c.id);
+            let when = chrono::Local
+                .timestamp_opt(c.created_at, 0)
+                .single()
+                .map(|d| d.format("%m-%d %H:%M").to_string())
+                .unwrap_or_default();
+            let tag = if c.is_mine { "我" } else { "听众" };
+            rows.push(PageRow::selectable(
+                RowKind::Comment(c.id.clone()),
+                format!("{}：{}", c.author, c.text),
+                format!("{when} · {tag}{}", if c.is_seed { " · 演示评论" } else { "" }),
+                format!("{} {}", if liked { "♥" } else { "♡" }, social::likes_for(&self.social, c)),
+            ));
+        }
+        rows
     }
 
     pub fn settings_rows(&self) -> Vec<PageRow> {
@@ -479,30 +702,54 @@ impl App {
                 String::new()
             }
         )));
-        rows.push(PageRow::header("登录入口"));
+        rows.push(PageRow::header("登录入口与账号中心"));
+        rows.push(PageRow::selectable(
+            RowKind::Account("login".into()),
+            if self.auth.user.is_some() { "👤 个人资料 / 切换账号（扫码 · 手机号 · 邮箱）" } else { "👤 登录（扫码 · 手机号 · 邮箱）" },
+            "离线 Mock 登录流（伪二维码 / 验证码 123456 / 邮箱+密码）；真实酷狗会话仍可用 kugou_session.json 导入",
+            "Enter".to_string(),
+        ));
         rows.push(PageRow::selectable(
             RowKind::Account("mock_login".into()),
-            if self.mock_logged_in { "退出演示账号（Mock）" } else { "登录演示账号（Mock）" },
+            if self.mock_logged_in { "退出演示账号（Mock）" } else { "一键登录演示账号（Mock）" },
             "离线演示：登录后触发自动领取每日 VIP；不访问真实酷狗账号",
             "Enter".to_string(),
         ));
         rows.push(PageRow::selectable(
+            RowKind::Account("login_qr".into()),
+            "扫码登录（酷狗 / 微信）",
+            "打开登录弹层并直达扫码：绘制终端二维码（演示为伪二维码），Enter 模拟扫码确认",
+            "→".to_string(),
+        ));
+        rows.push(PageRow::selectable(
             RowKind::Account("login_sms".into()),
             "手机号验证码登录",
-            "P1 预留：e-cells 使用 /login/mobile 发送验证码并校验；当前版本未接入发送短信",
-            "P1".to_string(),
+            "打开登录弹层并直达短信登录：手机号 + 演示验证码 123456",
+            "→".to_string(),
         ));
         rows.push(PageRow::selectable(
             RowKind::Account("login_email".into()),
             "邮箱登录",
-            "P1 预留：登录接口抽象已定义（AuthProvider），当前版本仅展示入口",
-            "P1".to_string(),
+            "打开登录弹层并直达邮箱 + 密码登录（至少 4 位密码）",
+            "→".to_string(),
         ));
+        rows.push(PageRow::header("社交与云同步（P2）"));
         rows.push(PageRow::selectable(
-            RowKind::Account("login_qr".into()),
-            "扫码登录（酷狗 / 微信）",
-            "P1 预留：参考 e-cells 的二维码生成与轮询状态机；真实酷狗会话可用 kugou_session.json 导入",
-            "P1".to_string(),
+            RowKind::Account("community".into()),
+            "💬 社区 / 评论 / 分享 / 关注",
+            format!("正在关注 {} 位歌手 · 我的评论 {} 条 · 也可按 C 进入", self.social.following.len(), self.social.user_comments.len()),
+            "→".to_string(),
+        ));
+        let last_sync = self
+            .last_sync_at
+            .and_then(|t| chrono::Local.timestamp_opt(t, 0).single())
+            .map(|d| d.format("%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| "尚未同步".into());
+        rows.push(PageRow::selectable(
+            RowKind::Account("sync".into()),
+            "☁ 云同步（本地共享目录双向合并）",
+            format!("{} · 上次：{}{}", self.paths.data_dir.join("sync").join("kgm_sync.json").display(), last_sync, self.last_sync_msg.as_ref().map(|m| format!(" · {m}")).unwrap_or_default()),
+            "Enter 同步".to_string(),
         ));
         rows
     }
@@ -618,6 +865,8 @@ impl App {
             Route::Recent => self.recent_rows(),
             Route::Favorites => self.favorites_rows(),
             Route::Downloads => self.downloads_rows(),
+            Route::Community => self.community_rows(),
+            Route::Browse => self.browse_rows(),
             Route::Queue => self.queue_rows(),
             Route::Settings => self.settings_rows(),
             Route::Account => self.account_rows(),
@@ -638,7 +887,9 @@ impl App {
             Route::Queue => self.queue_page,
             Route::Settings => self.settings,
             Route::Account => self.account,
-            Route::Downloads => self.downloads,
+            Route::Downloads => self.downloads_page,
+            Route::Community => self.community,
+            Route::Browse => self.browse,
             Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => self.detail,
             Route::NowPlaying => ListState::default(),
         }
@@ -716,6 +967,58 @@ impl App {
                 self.execute_search(true);
                 true
             }
+            RowKind::Download(id) => {
+                if id == "current" {
+                    self.download_target();
+                } else if let Some(task) = self.downloads.iter().find(|d| d.id == id).cloned() {
+                    if task.status == DownloadStatus::Done {
+                        self.play_downloaded(&id);
+                    } else if matches!(task.status, DownloadStatus::Queued | DownloadStatus::Running) {
+                        self.toast("正在下载中，请稍候…（C 可暂停，X 可删除）", false);
+                    } else {
+                        self.retry_download(&id);
+                    }
+                }
+                false
+            }
+            RowKind::Community(id) => {
+                match id.as_str() {
+                    "comment" => self.open_comment_editor(),
+                    "share" => self.open_share(),
+                    "follow" => self.toggle_follow_target_artist(),
+                    _ => {}
+                }
+                false
+            }
+            RowKind::Comment(id) => {
+                self.toggle_like_comment(&id);
+                false
+            }
+            RowKind::Browse(id) => {
+                match id.as_str() {
+                    "open" => self.navigate(Route::Browse),
+                    "tag" => {
+                        let tags = self.browse_tags();
+                        self.browse_tag = match &self.browse_tag {
+                            None => tags.first().cloned(),
+                            Some(cur) => {
+                                let pos = tags.iter().position(|t| t == cur);
+                                match pos {
+                                    Some(i) if i + 1 < tags.len() => Some(tags[i + 1].clone()),
+                                    _ => None,
+                                }
+                            }
+                        };
+                        self.browse = ListState::default();
+                    }
+                    "sort" => {
+                        self.browse_sort = self.browse_sort.next();
+                    }
+                    _ => {}
+                }
+                self.clamp_current_selection();
+                false
+            }
             RowKind::Setting(id) => {
                 self.activate_setting(&id);
                 false
@@ -779,8 +1082,20 @@ impl App {
                 self.toast(format!("可视化样式：{}", self.viz_style_label()), false);
             }
             "quality" => {
+                let was_playing = matches!(self.player.state, PlayerState::Playing | PlayerState::Buffering);
+                let had_track = self.player.current.is_some()
+                    && matches!(self.player.state, PlayerState::Playing | PlayerState::Paused | PlayerState::Buffering);
+                let pos = self.player.position_ms;
                 let effects = self.player.cycle_quality();
                 self.apply_effects(effects);
+                // Re-resolve the stream at the same position so the new quality
+                // takes effect immediately instead of waiting for the next track.
+                if had_track {
+                    let eff = self.player.reload_current(pos, was_playing);
+                    self.apply_effects(eff);
+                    let label = self.player.quality.label();
+                    self.toast(format!("音质切换为 {label}：正在从 {} 重新加载当前歌曲", fmt_ms(pos)), false);
+                }
             }
             "speed" => {
                 let next = match self.player.speed {
@@ -815,9 +1130,21 @@ impl App {
             "vip_now" => self.start_vip_claim(true),
             "vip_auto" => self.toggle_vip_auto(),
             "mock_login" => self.toggle_mock_login(),
-            "login_sms" | "login_email" | "login_qr" => {
-                self.toast("真实登录入口为 P1 预留；酷狗每日 VIP 可通过 kugou_session.json 配置会话（见 README）", false);
+            "login" => self.open_login_overlay(),
+            "login_qr" => {
+                self.open_login_overlay();
+                self.login_menu_select(0);
             }
+            "login_sms" => {
+                self.open_login_overlay();
+                self.login_menu_select(1);
+            }
+            "login_email" => {
+                self.open_login_overlay();
+                self.login_menu_select(2);
+            }
+            "community" => self.navigate(Route::Community),
+            "sync" => self.sync_now(),
             "identity" => {
                 self.toast(format!("{} · 去重键：{}", self.vip_identity_label(), self.vip_persisted.last_run_key.clone().unwrap_or_else(|| "尚未成功领取".into())), false);
             }
@@ -847,7 +1174,9 @@ impl App {
             Route::Queue => self.queue_page = clamped,
             Route::Settings => self.settings = clamped,
             Route::Account => self.account = clamped,
-            Route::Downloads => self.downloads = clamped,
+            Route::Downloads => self.downloads_page = clamped,
+            Route::Community => self.community = clamped,
+            Route::Browse => self.browse = clamped,
             Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => self.detail = clamped,
             Route::Search | Route::NowPlaying => {}
         }

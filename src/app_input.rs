@@ -383,9 +383,6 @@ impl App {
         }
 
         let route = self.route.clone();
-        if matches!(route, Route::Downloads) {
-            return false;
-        }
 
         // Page-level shortcuts before list navigation.
         if let KeyCode::Char(c) = key.code {
@@ -442,6 +439,30 @@ impl App {
                         return true;
                     }
                 }
+                Route::Downloads => {
+                    if plain && c == 'x' {
+                        self.download_delete_selected();
+                        return true;
+                    }
+                    if plain && c == 'c' {
+                        self.download_cancel_selected();
+                        return true;
+                    }
+                }
+                Route::Community => {
+                    if plain && c == 'x' {
+                        self.comment_delete_selected();
+                        return true;
+                    }
+                    if plain && c == 'n' {
+                        self.open_comment_editor();
+                        return true;
+                    }
+                    if plain && c == 's' {
+                        self.open_share();
+                        return true;
+                    }
+                }
                 Route::Settings => {
                     if c == '?' {
                         self.open_help();
@@ -488,6 +509,14 @@ impl App {
             }
             KeyCode::Delete if matches!(route, Route::Queue) => {
                 self.queue_remove_selected();
+                return true;
+            }
+            KeyCode::Delete if matches!(route, Route::Downloads) => {
+                self.download_delete_selected();
+                return true;
+            }
+            KeyCode::Delete if matches!(route, Route::Community) => {
+                self.comment_delete_selected();
                 return true;
             }
             KeyCode::Enter => {
@@ -626,6 +655,20 @@ impl App {
             }
         }
 
+        // P1/P2 page shortcuts: B = Browse, Shift+C = Community (captured by inputs/overlays earlier).
+        if !ctrl && !alt {
+            if key.code == KeyCode::Char('b') {
+                self.focus = FocusPane::Content;
+                self.navigate(Route::Browse);
+                return;
+            }
+            if key.code == KeyCode::Char('C') {
+                self.focus = FocusPane::Content;
+                self.navigate(Route::Community);
+                return;
+            }
+        }
+
         // Remaining global player keymap (mnemonic keys, unchanged by nav mode).
         match key.code {
             KeyCode::Char(' ') => {
@@ -658,6 +701,7 @@ impl App {
             }
             KeyCode::Char('f') | KeyCode::Char('F') if !ctrl && !alt => self.toggle_favorite_target(),
             KeyCode::Char('a') | KeyCode::Char('A') if !ctrl && !alt => self.open_add_to_playlist(),
+            KeyCode::Char('D') if !ctrl && !alt => self.download_target(),
             KeyCode::Char('z') if !ctrl && !alt => self.queue_target(false),
             KeyCode::Char('Z') if !ctrl && !alt => self.queue_target(true),
             KeyCode::Char('t') | KeyCode::Char('T') if !ctrl && !alt => self.toggle_translation(),
@@ -689,8 +733,10 @@ impl App {
             Route::Queue => self.queue_page = state,
             Route::Settings => self.settings = state,
             Route::Account => self.account = state,
-            Route::Downloads => self.downloads = state,
+            Route::Downloads => self.downloads_page = state,
             Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => self.detail = state,
+            Route::Community => self.community = state,
+            Route::Browse => self.browse = state,
             Route::Search | Route::NowPlaying => {}
         }
     }
@@ -741,6 +787,55 @@ impl App {
         state.sel = next as usize;
         clamp_list(&mut state, &rows);
         self.store_list_state(state);
+    }
+
+    fn selected_comment_id(&self) -> Option<String> {
+        if self.route != Route::Community {
+            return None;
+        }
+        let rows = self.community_rows();
+        let state = self.current_list_state();
+        let row_idx = selected_row_index(&rows, state.sel)?;
+        match &rows[row_idx].kind {
+            RowKind::Comment(id) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    fn comment_delete_selected(&mut self) {
+        match self.selected_comment_id() {
+            Some(id) => self.delete_own_comment(&id),
+            None => self.toast("请选择一条评论（只能删除自己发表的评论）", false),
+        }
+    }
+
+    fn selected_download_id(&self) -> Option<String> {
+        if self.route != Route::Downloads {
+            return None;
+        }
+        let rows = self.downloads_rows();
+        let state = self.current_list_state();
+        let row_idx = selected_row_index(&rows, state.sel)?;
+        match &rows[row_idx].kind {
+            RowKind::Download(id) if id != "current" => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    fn download_delete_selected(&mut self) {
+        match self.selected_download_id() {
+            Some(id) => {
+                self.delete_download(&id);
+            }
+            None => self.toast("请选择一个下载任务（「下载当前目标歌曲」是动作行）", false),
+        }
+    }
+
+    fn download_cancel_selected(&mut self) {
+        match self.selected_download_id() {
+            Some(id) => self.pause_or_resume_download(&id),
+            None => self.toast("请选择一个下载任务", false),
+        }
     }
 
     fn queue_selected_uid(&self) -> Option<String> {
@@ -1099,6 +1194,183 @@ impl App {
                     state.error = None;
                 }
                 self.overlay = Some(Overlay::PlaylistEditor(state));
+            }
+            Overlay::CommentEditor(mut st) => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.overlay = None;
+                        return;
+                    }
+                    KeyCode::Enter => {
+                        self.overlay = Some(Overlay::CommentEditor(st));
+                        self.submit_comment();
+                        return;
+                    }
+                    _ => {}
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U')) {
+                    st.text.clear();
+                    st.cursor = 0;
+                    st.error = None;
+                } else {
+                    let mut t = st.text.clone();
+                    let mut c = st.cursor;
+                    if apply_text_key(key, &mut t, &mut c) {
+                        st.text = t;
+                        st.cursor = c;
+                        st.error = None;
+                    }
+                }
+                self.overlay = Some(Overlay::CommentEditor(st));
+            }
+            Overlay::Share(st) => match key.code {
+                KeyCode::Esc => self.overlay = None,
+                KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('C') => {
+                    self.overlay = Some(Overlay::Share(st));
+                    self.copy_share_to_clipboard();
+                }
+                _ => {}
+            },
+            Overlay::Login(mut st) => {
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match st.stage {
+                    LoginStage::Menu => match key.code {
+                        KeyCode::Esc => {
+                            self.overlay = None;
+                            return;
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            st.focus = (st.focus + 1) % 4;
+                            st.error = None;
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            st.focus = (st.focus + 3) % 4;
+                            st.error = None;
+                        }
+                        KeyCode::Enter => {
+                            let idx = st.focus.min(3);
+                            self.overlay = Some(Overlay::Login(st));
+                            self.login_menu_select(idx);
+                            return;
+                        }
+                        _ => {}
+                    },
+                    LoginStage::Qr => match key.code {
+                        KeyCode::Esc => {
+                            self.overlay = None;
+                            return;
+                        }
+                        KeyCode::Enter => {
+                            self.overlay = Some(Overlay::Login(st));
+                            self.login_qr_confirm();
+                            return;
+                        }
+                        KeyCode::Char('r') | KeyCode::Char('R') => {
+                            self.overlay = Some(Overlay::Login(st));
+                            self.login_menu_select(0);
+                            return;
+                        }
+                        _ => {}
+                    },
+                    LoginStage::Sms => {
+                        match key.code {
+                            KeyCode::Esc => {
+                                self.overlay = None;
+                                return;
+                            }
+                            KeyCode::Tab | KeyCode::Down => {
+                                st.focus = (st.focus + 1) % 4;
+                                st.error = None;
+                                st.cursor = if st.focus == 0 { st.phone.chars().count() } else if st.focus == 1 { st.code.chars().count() } else { 0 };
+                            }
+                            KeyCode::BackTab | KeyCode::Up => {
+                                st.focus = (st.focus + 3) % 4;
+                                st.error = None;
+                                st.cursor = if st.focus == 0 { st.phone.chars().count() } else if st.focus == 1 { st.code.chars().count() } else { 0 };
+                            }
+                            _ => {
+                                if st.focus == 0 || st.focus == 1 {
+                                    if key.code == KeyCode::Enter {
+                                        st.focus = 1;
+                                        st.cursor = st.code.chars().count();
+                                    } else if ctrl && matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U')) {
+                                        if st.focus == 0 { st.phone.clear(); } else { st.code.clear(); }
+                                        st.cursor = 0;
+                                        st.error = None;
+                                    } else {
+                                        let mut field = if st.focus == 0 { st.phone.clone() } else { st.code.clone() };
+                                        let mut c = st.cursor;
+                                        if apply_text_key(key, &mut field, &mut c) {
+                                            if st.focus == 0 { st.phone = field; } else { st.code = field; }
+                                            st.cursor = c;
+                                            st.error = None;
+                                        }
+                                    }
+                                } else if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
+                                    let focus = st.focus;
+                                    self.overlay = Some(Overlay::Login(st));
+                                    if focus == 2 { self.login_send_sms(); } else { self.login_submit_sms(); }
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    LoginStage::Email => {
+                        match key.code {
+                            KeyCode::Esc => {
+                                self.overlay = None;
+                                return;
+                            }
+                            KeyCode::Tab | KeyCode::Down => {
+                                st.focus = (st.focus + 1) % 3;
+                                st.error = None;
+                                st.cursor = if st.focus == 0 { st.email.chars().count() } else if st.focus == 1 { st.password.chars().count() } else { 0 };
+                            }
+                            KeyCode::BackTab | KeyCode::Up => {
+                                st.focus = (st.focus + 2) % 3;
+                                st.error = None;
+                                st.cursor = if st.focus == 0 { st.email.chars().count() } else if st.focus == 1 { st.password.chars().count() } else { 0 };
+                            }
+                            _ => {
+                                if st.focus < 2 {
+                                    if key.code == KeyCode::Enter {
+                                        st.focus += 1;
+                                        st.cursor = if st.focus == 1 { st.password.chars().count() } else { 0 };
+                                    } else if ctrl && matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U')) {
+                                        if st.focus == 0 { st.email.clear(); } else { st.password.clear(); }
+                                        st.cursor = 0;
+                                        st.error = None;
+                                    } else {
+                                        let mut field = if st.focus == 0 { st.email.clone() } else { st.password.clone() };
+                                        let mut c = st.cursor;
+                                        if apply_text_key(key, &mut field, &mut c) {
+                                            if st.focus == 0 { st.email = field; } else { st.password = field; }
+                                            st.cursor = c;
+                                            st.error = None;
+                                        }
+                                    }
+                                } else if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
+                                    self.overlay = Some(Overlay::Login(st));
+                                    self.login_submit_email();
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    LoginStage::Profile => match key.code {
+                        KeyCode::Esc => {
+                            self.overlay = None;
+                            return;
+                        }
+                        KeyCode::Enter => {
+                            self.overlay = Some(Overlay::Login(st));
+                            self.logout_auth();
+                            return;
+                        }
+                        _ => {}
+                    },
+                }
+                self.overlay = Some(Overlay::Login(st));
             }
         }
     }
@@ -1498,6 +1770,28 @@ impl App {
                     self.overlay = Some(Overlay::Queue(state));
                 }
             }
+            Overlay::Login(mut st) => match st.stage {
+                LoginStage::Menu => {
+                    if i < 4 {
+                        st.focus = i;
+                        self.overlay = Some(Overlay::Login(st));
+                        self.login_menu_select(i);
+                    }
+                }
+                LoginStage::Sms => {
+                    if i < 4 {
+                        st.focus = i;
+                        self.overlay = Some(Overlay::Login(st));
+                    }
+                }
+                LoginStage::Email => {
+                    if i < 3 {
+                        st.focus = i;
+                        self.overlay = Some(Overlay::Login(st));
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -1532,6 +1826,35 @@ impl App {
                 self.open_confirm("清空播放队列", "确定清空播放队列并停止播放吗？", ConfirmAction::ClearQueue);
             }
             (Overlay::Queue(_), "queue_close") => self.overlay = None,
+            (Overlay::Login(st), "login_qr_confirm") => {
+                self.overlay = Some(Overlay::Login(st));
+                self.login_qr_confirm();
+            }
+            (Overlay::Login(st), "login_qr_regen") => {
+                self.overlay = Some(Overlay::Login(st));
+                self.login_menu_select(0);
+            }
+            (Overlay::Login(mut st), "login_send_sms") => {
+                st.focus = 2;
+                self.overlay = Some(Overlay::Login(st));
+                self.login_send_sms();
+            }
+            (Overlay::Login(mut st), "login_submit_sms") => {
+                st.focus = 3;
+                self.overlay = Some(Overlay::Login(st));
+                self.login_submit_sms();
+            }
+            (Overlay::Login(mut st), "login_submit_email") => {
+                st.focus = 2;
+                self.overlay = Some(Overlay::Login(st));
+                self.login_submit_email();
+            }
+            (Overlay::Login(_), "login_logout") => self.logout_auth(),
+            (Overlay::Login(_), "login_close") => self.overlay = None,
+            (Overlay::CommentEditor(_), "comment_submit") => self.submit_comment(),
+            (Overlay::CommentEditor(_), "comment_cancel") => self.overlay = None,
+            (Overlay::Share(_), "share_copy") => self.copy_share_to_clipboard(),
+            (Overlay::Share(_), "share_close") => self.overlay = None,
             _ => {}
         }
     }
