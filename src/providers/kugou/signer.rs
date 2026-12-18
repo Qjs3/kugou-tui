@@ -10,6 +10,8 @@ use md5::{Digest, Md5};
 pub const APP_ID: &str = "3116";
 pub const CLIENT_VER: &str = "11440";
 pub const LITE_SALT: &str = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA";
+pub const V5_KEY_SALT: &str = "185672dd44712f60bb1736df5a377e82";
+pub const WEB_SIGNATURE_SALT: &str = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
 pub const USER_AGENT: &str = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
 pub const DEFAULT_GATEWAY: &str = "https://gateway.kugou.com";
 pub const KG_RC: &str = "1";
@@ -53,6 +55,25 @@ pub fn calc_signature(params: &BTreeMap<String, String>, body: &str) -> String {
     md5_str(&buf)
 }
 
+/// Web signature (QR login / mini-web endpoints): no body participates.
+pub fn calc_web_signature(params: &BTreeMap<String, String>) -> String {
+    let mut buf = String::with_capacity(64 + params.len() * 24);
+    buf.push_str(WEB_SIGNATURE_SALT);
+    for (k, v) in params {
+        buf.push_str(k);
+        buf.push('=');
+        buf.push_str(v);
+    }
+    buf.push_str(WEB_SIGNATURE_SALT);
+    md5_str(&buf)
+}
+
+/// Extra `key` parameter for V5 play-URL requests:
+/// `md5(hash + V5KeySalt + AppId + mid + userid)`.
+pub fn calc_v5_key(hash: &str, userid: &str, mid: &str) -> String {
+    md5_str(&format!("{hash}{V5_KEY_SALT}{APP_ID}{mid}{userid}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +101,15 @@ mod tests {
         assert_eq!(calc_signature(&p, ""), expected);
         let with_body = md5_str(&format!("{LITE_SALT}a=1b=2{{\"x\":1}}{LITE_SALT}"));
         assert_eq!(calc_signature(&p, "{\"x\":1}"), with_body);
+    }
+
+    #[test]
+    fn web_and_v5_signatures_match_formulas() {
+        let mut p = BTreeMap::new();
+        p.insert("qrcode".to_string(), "abc".to_string());
+        p.insert("appid".to_string(), "3116".to_string());
+        let expected = md5_str(&format!("{WEB_SIGNATURE_SALT}appid=3116qrcode=abc{WEB_SIGNATURE_SALT}"));
+        assert_eq!(calc_web_signature(&p), expected);
+        assert_eq!(calc_v5_key("HASH", "42", "999"), md5_str(&format!("HASH{V5_KEY_SALT}311699942")));
     }
 }

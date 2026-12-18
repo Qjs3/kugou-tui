@@ -5,9 +5,15 @@
 //! Full online catalogue/login/download are intentionally out of scope here;
 //! the `MusicProvider` for Kugou will be layered on the same signer/session.
 
+pub mod auth;
+pub mod client;
+pub mod provider;
 pub mod session;
 pub mod signer;
 pub mod vip;
 
+pub use auth::KugouAuthBackend;
+pub use client::{KgRequest, KugouClient, SigType};
+pub use provider::KugouProvider;
 pub use session::KugouSession;
 pub use vip::KugouVipApi;

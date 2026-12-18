@@ -300,6 +300,51 @@ fn simple_lines(text: &str) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// Exposed for network integration tests to assert that online lyrics are KRC.
+pub fn looks_like_krc_for_test(text: &str) -> bool {
+    looks_like_krc(text)
+}
+
+fn looks_like_krc(text: &str) -> bool {
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix('[') {
+            if let Some(end) = rest.find(']') {
+                if let Some((a, b)) = rest[..end].split_once(',') {
+                    if a.trim().parse::<i64>().is_ok() && b.trim().parse::<i64>().is_ok() {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn merge_translation_lrc(doc: &mut LyricDoc, translation: &str) {
+    let trans = simple_lines(translation);
+    let mut used = vec![false; trans.len()];
+    for line in &mut doc.lines {
+        let mut best: Option<(usize, u64)> = None;
+        for (j, (t, _)) in trans.iter().enumerate() {
+            if used[j] {
+                continue;
+            }
+            let diff = t.abs_diff(line.start_ms);
+            if best.map(|(_, d)| diff < d).unwrap_or(true) {
+                best = Some((j, diff));
+            }
+        }
+        if let Some((j, diff)) = best {
+            if diff <= 200 {
+                used[j] = true;
+                line.translation = Some(trans[j].1.clone());
+                doc.has_translation = true;
+            }
+        }
+    }
+}
+
 /// Parse provider lyrics into a normalised, translation-merged document.
 pub fn parse_lyrics(raw: &RawLyrics) -> Result<LyricDoc, LyricError> {
     if raw.instrumental {
@@ -310,6 +355,19 @@ pub fn parse_lyrics(raw: &RawLyrics) -> Result<LyricDoc, LyricError> {
     };
     if text.trim().is_empty() {
         return Ok(LyricDoc::default());
+    }
+    // Provider may hand us decrypted KRC text directly (detected by
+    // `[start_ms,duration_ms]<word...>` lyric rows).
+    if looks_like_krc(text) {
+        if let Ok(mut doc) = parse_krc(text) {
+            if doc.lines.is_empty() {
+                return Ok(LyricDoc::default());
+            }
+            if raw.translation.is_some() && !doc.has_translation {
+                merge_translation_lrc(&mut doc, raw.translation.as_deref().unwrap_or(""));
+            }
+            return Ok(doc);
+        }
     }
     let parsed = parse_lrc(text);
     if parsed.lines.is_empty() {
@@ -796,6 +854,23 @@ mod krc_and_word_tests {
         assert_eq!(doc2.lines[0].translation.as_deref(), Some("First"));
         assert_eq!(doc2.lines[1].translation, None);
         assert_eq!(doc2.lines[2].translation.as_deref(), Some("Third"));
+    }
+
+    #[test]
+    fn parse_lyrics_autodetects_krc_text() {
+        let raw = RawLyrics {
+            text: Some("[ti:测试]\n[1000,2000]<0,500,0>Hello <500,500,0>world\n[4000,1000]<0,1000,0>再见\n".into()),
+            translation: None,
+            instrumental: false,
+        };
+        let doc = parse_lyrics(&raw).unwrap();
+        assert_eq!(doc.lines.len(), 2);
+        assert_eq!(doc.lines[0].text, "Hello world");
+        assert_eq!(doc.lines[0].words.len(), 2);
+        assert_eq!(doc.lines[1].start_ms, 4000);
+        // plain LRC still takes the LRC path
+        let lrc = parse_lrc_str("[00:01.00]plain\n", None).unwrap();
+        assert_eq!(lrc.lines[0].text, "plain");
     }
 
     #[test]

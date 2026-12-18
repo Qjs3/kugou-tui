@@ -1,6 +1,6 @@
 # kgm — 酷狗音乐概念版 TUI 客户端
 
-终端里的音乐播放器：**键盘优先、鼠标可选、Kitty 封面、逐句歌词、底部全局播放条**，内置一套完全离线、可真实出声的 Mock 曲库，并复刻了 [e-cells/E-cells-Music](https://github.com/e-cells/E-cells-Music) 的**每日 VIP 自动领取**流程（Mock 演示 + 酷狗真实协议实现）。
+终端里的音乐播放器：**键盘优先、鼠标可选、Kitty 封面、逐句歌词、底部全局播放条**，内置一套完全离线、可真实出声的 Mock 曲库，并复刻了 [e-cells/E-cells-Music](https://github.com/e-cells/E-cells-Music) 的**每日 VIP 自动领取**流程（Mock 演示 + 酷狗真实协议实现）。使用 `--provider kugou` 可进入**在线模式**：真实酷狗 App 扫码登录（终端真二维码）、在线搜索歌曲、解析播放地址、KRC 逐字歌词与在线封面。
 
 > 本项目为学习交流用途；Mock 曲库（12 首合成音频、封面、歌词）全部由脚本从零生成，无第三方版权素材。真实酷狗接口仅调用账号自身可领取的每日 VIP 福利，不绕过付费 / VIP 限制。
 
@@ -22,11 +22,17 @@ cargo run --release -- --audio mock
 # 3) 强制 mpv；无音频设备时可把 mpv 输出切到 null（仍完整走 IPC 播放、暂停、seek）
 KGM_MPV_AO=null cargo run --release -- --audio mpv
 
+# 3.5) 在线模式（真实酷狗扫码登录 + 在线搜索/播放/歌词/封面）
+#     启动后按 9 打开账号页 → Enter → 选择「酷狗 App 扫码登录（真实）」→ 用酷狗 App 扫一扫
+cargo run --release -- --provider kugou
+# 或直接运行已构建的二进制
+./target/release/kgm --provider kugou
+
 # 4) 使用示例配置 / 自定义数据目录 / 打印生效配置
 cargo run --release -- --config ./config.example.toml --data-dir /tmp/kgm-data
 cargo run --release -- --print-config
 
-# 5) 自动化测试（125 个测试通过；mpv smoke test 默认 ignored，含 FFmpeg 频谱断言）
+# 5) 自动化测试（133 个测试通过；mpv smoke 与真实酷狗联网测试默认 ignored）
 cargo test
 KGM_MPV_AO=null cargo test --test mpv_smoke -- --ignored --nocapture   # 可选：真实 mpv 冒烟
 
@@ -47,6 +53,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 4. `V` 开可视化（Mock 后端）、`T` 切译文、`←/→` 5 秒、`Shift+←/→` 30 秒、`J/K` 手动滚歌词（暂停跟随，`R` 恢复）、鼠标点歌词跳转。
 5. `A` 加入歌单（弹层里 Space 勾选、Tab 到「确认加入」、Enter；也可以新建歌单并同时加入），`F` 红心，`Q` 队列抽屉。
 6. `9` 打开账号页 → `Enter`「登录演示账号（Mock）」→ 自动走一遍 e-cells 每日 VIP 领取流程（查记录 → 领取 → 等待 1s → 升级概念版 VIP），状态持久化 + 当日去重。
+7. 在线模式（`--provider kugou`）：按 `/` 搜索任意在线歌曲 → `Enter` 播放；按 `9` → `Enter` → 第一项「酷狗 App 扫码登录（真实）」→ 终端显示真二维码（半块字符渲染，80×24 也可完整显示）→ 打开酷狗 App「扫一扫」并确认 → 每 2 秒自动检查，成功自动关闭弹层并保存会话；过期按 `R` 刷新。
 
 ---
 
@@ -81,13 +88,13 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 | 音频可视化 | 已实现：Mock 合成频谱；mpv 真实频谱（独立 FFmpeg PCM tap + `rustfft` FFT）；字符柱状 / Braille 点阵（2×4 点/格）/ 彩色色块；`visualizer.fps` 由音频线程统一限帧；无 ffmpeg 时自动降级关闭并提示 |
 | 分类 / 榜单 / 推荐首页 / 新歌 / 专辑 / 歌手页 | 榜单、首页推荐/新专辑/相似推荐、专辑页、歌手页、分类浏览页（标签筛选循环 + 默认/标题/时长/歌手排序）已实现；远端分类/标签服务接口预留 |
 | 加入歌单弹层 | 已实现（搜索、复选、新建并加入、确认、乐观更新） |
-| 账户：手机/邮箱/扫码登录入口、资料、多端同步、VIP 领取 | 离线 MockAuth 完整实现扫码（伪二维码 + Enter 确认）/短信（123456）/邮箱+密码、个人资料与退出、登录成功自动领 VIP、`AuthState` 持久化；`AuthBackend` 可供真实登录接入；云同步为本地共享目录双向合并；每日 VIP Mock + 真实协议 |
+| 账户：手机/邮箱/扫码登录入口、资料、多端同步、VIP 领取 | 默认 Mock 模式：离线 MockAuth 完整实现扫码（伪二维码 + Enter 确认）/短信（123456）/邮箱+密码、个人资料与退出、登录成功自动领 VIP、`AuthState` 持久化。`--provider kugou` 在线模式：真实酷狗 Web 二维码登录（`/v2/qrcode` + `/v2/get_userinfo_qrcode`），终端显示真二维码，2 秒轮询等待扫码/已扫码/成功/过期，成功后原子保存 `kugou_session.json`（0600）并自动领取每日 VIP；真实短信/邮箱登录暂未启用。云同步为本地共享目录双向合并，可选 `KGM_SYNC_URL` HTTP 端点 |
 | 后台播放 / 锁屏控制 | `MediaControls` trait + `NoopMediaControls`（终端默认）+ `RecordingMediaControls`（测试/参考适配器）已实现；MPRIS / SMTC 等桌面 D-Bus 适配器未接 |
 | 封面 Material 动态主题 | 已实现：封面主色量化（偏向饱和主色簇）→ 高饱和强调色 → 相对亮度区间拟合 → WCAG AA 对比度校验（强调色/背景、文字/强调色、强调色2/面板、文字/选中底色 均 ≥ 4.5:1）；设置页「主题」切换并持久化 `follow_cover_theme`，换封面自动换色 |
 
 ### P1 / P2 / P3 扩展能力（本轮新增）
 
-> 说明：依赖真实酷狗账号或远端服务的部分（在线曲库/真实扫码短信登录/远端云同步/MPRIS D-Bus）以「真实协议会话文件 + 完整接口 + 离线可运行实现」落地；其余功能均为可直接使用、可自动测试的本地实现，离线即可完整体验。
+> 说明：在线模式（`--provider kugou`）已接入真实酷狗扫码登录、在线搜索/播放地址/歌词/封面（见第 6 节）；真实短信/邮箱登录、在线歌单/专辑/歌手/榜单、公共线上社区与 MPRIS D-Bus 仍未接入；其余功能均为可直接使用、可自动测试的本地实现，离线即可完整体验。
 
 - **离线下载与缓存（P1）**：`src/download.rs` 实现真实下载 worker —— Mock/已缓存音源按 16KB 分块复制，HTTP(S) 远程流使用 `Range` 断点续传，进度事件约 20/s 回传，支持暂停/取消（保留 `.part`）、恢复/重试、删除任务与文件；任务持久化在 SQLite `downloads` 表，重启时未完成任务自动标记为「已暂停」可恢复；`Shift+D`（或主界面/播放条目标 + `D`）下载选中/当前歌曲（当前音质），下载页（`6`）顶部动作行「下载当前目标歌曲」提供鼠标路径；**离线优先**：已完成下载的歌曲直接从下载文件加载，不经过 Provider；播放时后台预加载下一首音源的缓存/URL；下载页 `Enter` 播放/恢复/重试、`C` 暂停/继续、`X`/`Delete` 删除。`tests/ui_snapshots.rs` 覆盖完整下载→离线播放（删除 Provider 缓存后仍可播放）→删除，以及暂停/恢复/取消；`src/download.rs` 单测覆盖本地复制、进度单调、断点续传、取消与失败。
 - **账号与登录（P1）**：新增 `src/auth.rs`：`AuthBackend` trait + `MockAuth` 完整离线实现 —— 扫码（终端伪二维码 + `Enter` 模拟已扫码确认，`R` 刷新，酷狗/微信入口）、手机号验证码（`Tab` 到「发送验证码」，演示验证码 `123456`，校验手机号）、邮箱 + 密码（合法邮箱 + ≥4 位密码，昵称取前缀）；`AuthState`/会话持久化到 SQLite `meta`（`auth_state`），登录成功后触发每日 VIP 自动领取，个人资料弹层显示昵称/账号 ID/登录方式/会员/关注与评论数，可退出登录；账号页提供直达扫码/短信/邮箱入口与「一键演示登录」。`MockAuth` 单测覆盖三种登录流与确定性身份；`tests/ui_snapshots.rs` 覆盖二维码、个人资料/退出、短信、邮箱、错误提示与登录态持久化。
@@ -96,7 +103,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 - **分类浏览 / 推荐首页 / 新专辑 / 相似推荐 / 标签排序（P1）**：新增 `Browse` 页（侧边栏「分类浏览」或 `B`）：标签筛选行按 `Enter` 在「全部 → 各标签」间循环，排序行按 `Enter` 在 默认/标题/时长/歌手 间循环，歌曲行播放；首页新增「新专辑」「相似推荐」（共享标签 ×2、同歌手 ×3、同专辑 ×1 打分取前 4）与「探索 → 分类浏览」入口。测试覆盖标签循环与过滤、四种排序、首页新区块、相似度约束，以及搜索框内输入 `b` 不误触页面切换。
 - **音质热切换 / 预加载（P1 完善）**：设置页「音质」切换后立即在当前进度重新解析并加载当前歌曲（不新增最近播放记录，暂停状态保持暂停）；MockProvider 音源解析与音频缓存物化继续复用，新增下一首预加载。
 - **后台控制接口（P1）**：新增 `src/media_controls.rs`：`MediaControls` trait（`update_now_playing`、`poll_commands`、`backend_name`）、`MediaCommand`、默认 `NoopMediaControls`（终端下直接省略）与测试/参考适配器 `RecordingMediaControls`；桌面端可据此接入 MPRIS / Windows SMTC / macOS Now Playing，不影响 `Player` 核心。
-- **外部服务依赖（仍未完成）**：`--provider kugou` 目前仅每日 VIP 走真实接口，在线曲库（搜索/歌单/流地址）仍是 Mock；账号登录（扫码/手机号/邮箱）是离线 MockAuth 演示流；社区评论/关注是本地持久化，可随云同步（本地共享目录或 `KGM_SYNC_URL` HTTP 端点）跨设备合并，但不是公共线上社区；MPRIS 仅接口与测试适配器，未接 D-Bus。真实酷狗 VIP 接口也未在线账号实测（见第 6 节）。
+- **在线模式（真实酷狗）**：`--provider kugou` 下账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 生成 37×37 二维码矩阵，用 Unicode 半块字符 + 白色静区在终端渲染（80×24 紧凑白底面板，≥27 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。未登录也可播放部分免费歌曲；VIP/付费歌曲返回明确的受限/未登录提示并自动跳过。其余外部依赖（真实短信/邮箱登录、在线歌单/专辑/歌手/榜单/首页、公共线上社区、MPRIS D-Bus、真实账号下的 VIP 领取实测）仍未完成，见第 6 节。
 
 P2 中依赖远端服务的部分（真实托管云同步/线上评论关注）需要外部接口与授权，当前以上述本地实现 + 接口预留交付。
 
@@ -124,7 +131,7 @@ P2 中依赖远端服务的部分（真实托管云同步/线上评论关注）�
 - **SQLite**（`rusqlite` 0.37 bundled，WAL，`PRAGMA user_version` 迁移）+ TOML 配置（`serde` + `toml`）
 - **音频后端抽象**：`AudioBackend` trait；`MpvBackend`（子进程 + Unix socket JSON IPC）与 `MockAudioBackend`（模拟时钟 + 合成频谱）
 - **封面**：`image` 解码；Kitty graphics protocol（`a=T,f=100` PNG 分块传输，4096 base64 分片，`q=2` 静默，按 `id` 删除）直接写终端后置合成；Unicode 半块（`▀` + 24bit 前景/背景）/ 首字母色块 / ASCII 降级
-- **酷狗协议**（每日 VIP）：`md-5` 签名、`ureq`（rustls）HTTP、会话文件 / 环境变量
+- **酷狗协议**（在线曲库 / 扫码登录 / 每日 VIP）：`md-5` 签名（Default / Web / V5）、`ureq`（rustls）HTTP、`qrcode`（登录二维码编码）、`image`（封面 / 二维码 PNG 回退解析）、会话文件 / 环境变量
 - `rustfft`（频谱 FFT）、`libc`（FFmpeg tap 的 SIGSTOP/SIGCONT）、`flate2`（KRC zlib 解压）、`clap` CLI、`tracing` + `tracing-appender` 文件日志、`unicode-width` 中文宽字符对齐
 
 ### 事件流
@@ -145,7 +152,7 @@ worker 线程 TaskDone ┘                      └→ Overlay / 导航 / Toast 
 | `config.rs` | 配置结构、TOML 读写、版本迁移（无版本旧配置 → v1）、XDG 路径 |
 | `storage.rs` | SQLite 迁移 v1、`LibraryStore` trait、`SqliteStorage`（状态 / 队列 / 播放 / VIP / meta） |
 | `library.rs` | 内存库状态：收藏、歌单、最近播放、搜索历史；每个写操作先快照，存储失败恢复快照并返回错误（乐观更新回滚） |
-| `providers/` | `MusicProvider` trait；`mock.rs`（内嵌 2.7MB Mock 曲库）；`kugou/{signer,session,vip}.rs`（每日 VIP 真实协议） |
+| `providers/` | `MusicProvider` trait；`mock.rs`（内嵌 2.7MB Mock 曲库）；`kugou/{signer,session,client,vip,provider,auth}.rs`（在线曲库、真实扫码登录、每日 VIP） |
 | `lyrics.rs` | LRC 解析与译文合并、逐字词时间、`marked_chars` / `word_state` 逐字映射、`LyricDoc::active_index`（二分、偏移）、KRC 解码（base64+4 字节头+XOR16+zlib）与解析 |
 | `player.rs` | 队列、模式、加载 / 播放 / 暂停 / 缓冲 / 错误状态机、重试一次并跳过、恢复、`PlayerEffect` |
 | `audio/` | `AudioBackend` + 命令 / 事件循环；`mock.rs`；`mpv.rs` |
@@ -328,21 +335,42 @@ SQLite（`$data_dir/data.db`，WAL，`PRAGMA user_version = 1`）：
 | `--provider` | 曲库 | 每日 VIP 实现 | 适用 |
 |---|---|---|---|
 | `mock`（默认） | Mock | `MockVipApi`：内存/持久化领取记录，只读登录演示账号，离线可完整演示「领取 → 等待 1s → 升级 → 写入 tvip → 去重 / 再次手动领取」 | 离线演示、测试 |
-| `kugou` | Mock（P0；真实曲库为 P1） | `KugouVipApi`：真实 HTTP + 签名，调用上述三个 `/youth/*` 接口 | 已有酷狗会话、想领取每日 VIP |
+| `kugou` | **真实酷狗在线曲库**（`KugouProvider`：搜索 / 播放地址 / KRC&LRC 歌词 / 封面） | `KugouVipApi`：真实 HTTP + 签名，调用上述三个 `/youth/*` 接口 | 在线听歌、真实扫码登录、领取每日 VIP |
 
 真实模式配置（无需改代码）：
 
 ```bash
-# 方式 A：会话文件（推荐，权限 600）
+# 推荐：直接运行在线模式，在程序内扫码登录（自动写入会话文件）
+./target/release/kgm --provider kugou
+#   按 9 → Enter → 选择第一项「酷狗 App 扫码登录（真实）」→ 酷狗 App 扫一扫并确认
+
+# 也可以手动提供已有会话（权限 600；会话文件位置：
+# provider.kugou_session_file → $KUGOU_SESSION_FILE → <data_dir>/kugou_session.json）
 cp kugou_session.example.json ~/.local/share/kugou-tui/kugou_session.json
 chmod 600 ~/.local/share/kugou-tui/kugou_session.json
 # 编辑 userid / token / dfid（dfid 可留空）
-cargo run --release -- --provider kugou
-# 或
-KUGOU_SESSION_FILE=/path/to/kugou_session.json cargo run --release -- --provider kugou
+KUGOU_SESSION_FILE=/path/to/kugou_session.json ./target/release/kgm --provider kugou
 
-# 方式 B：环境变量
-KUGOU_USERID=... KUGOU_TOKEN=... KUGOU_DFID=... cargo run --release -- --provider kugou
+# 或者使用环境变量（没有会话文件时生效）
+KUGOU_USERID=... KUGOU_TOKEN=... KUGOU_DFID=... ./target/release/kgm --provider kugou
+```
+
+### 在线模式使用说明（真实酷狗）
+
+- **扫码登录**：账号页（`9`）→ `Enter` → 第一项「酷狗 App 扫码登录（真实）」。弹层会显示真实登录二维码（37×37 模块，按 Unicode 半块字符渲染，白底黑块并带白色静区；80×24 终端使用紧凑白底面板，终端高度不足 22 行时会提示最大化终端）。
+  - 打开手机酷狗 App「扫一扫」扫描并确认；程序每 2 秒自动查询状态：等待扫码 / 已扫码待确认 / 登录成功 / 已过期。
+  - `Enter` 立即检查，`R` 重新生成二维码，`Esc` 关闭；登录成功后自动关闭弹层，提示「酷狗扫码登录成功：昵称」，会话写入 `kugou_session.json`（0600）并触发每日 VIP 自动领取。
+  - 也可以在登录前先按 `/` 搜索并播放部分免费歌曲（匿名会话）；需要登录后才能播放的 VIP/付费歌曲会提示受限/未登录并自动跳过。
+- **在线搜索与播放**：`/` 搜索歌名 / 歌手，`Enter` 播放当前音质对应地址（标准 128 / 高品 320 / 无损 flac，可在设置页切换音质热更新）；播放/封面/歌词均在线获取，界面不阻塞（后台线程 + 消息回传）。
+- **在线歌词**：优先请求 KRC（逐字 + 翻译变体自动合并），不可用时回退 LRC（含 base64 译文）；`lyrics::parse_lyrics` 自动识别 KRC 文本。
+- **在线封面**：从搜索结果封面 URL 下载并走现有 Kitty / 半块封面链路与动态主题。
+- **当前限制**：在线歌单/专辑/歌手/榜单/首页尚未映射（返回空或「暂未接入」提示，不伪造数据）；真实短信/邮箱登录未启用（协议需要 AES/RSA 设备加密，请用扫码）；KugouProvider 的歌曲元数据缓存仅保存在进程内，重启后需重新搜索才能再次解析同一在线歌曲（下载完成的本地文件仍可离线播放）；切勿把 `kugou_session.json` 提交到版本库。
+
+联网实测（默认 ignored，需联网）：
+
+```bash
+# 真实二维码生成 + 未扫码等待态轮询；在线搜索 / KRC 歌词 / 封面 / 免费歌曲播放地址
+cargo test --test kugou_live -- --ignored --nocapture
 ```
 
 - 会话文件位置：`provider.kugou_session_file` → `$KUGOU_SESSION_FILE` → `<data_dir>/kugou_session.json`；文件不存在时回退读 `KUGOU_USERID` / `KUGOU_TOKEN`（可选 `KUGOU_DFID`）。`KUGOU_GATEWAY` 可覆盖默认 `https://gateway.kugou.com`。
@@ -352,12 +380,17 @@ KUGOU_USERID=... KUGOU_TOKEN=... KUGOU_DFID=... cargo run --release -- --provide
   - Headers：`User-Agent`、`dfid`、`mid`、`clienttime`、`kg-rc/kg-thash/kg-rec/kg-rf`、`Cookie: userid=…; token=…; vip_type=…; vip_token=…`。
   - 响应提升：成功后把 `data` 提升为根对象并回填 `status` / `error_code`（`promote_data` 对齐参考的 `api_response::parse`）。
   - 未登录（会话缺少 userid/token 或 userid 为 `0`）在发 HTTP 前快速失败，账号页 / toast 提示如何配置。
+  - Web 签名（扫码登录）：`md5(WEB_SALT + 按 key 字节序的 k=v 无分隔拼接 + WEB_SALT)`，不包含 body；`dfid` 默认 `-`，`mid`/`uuid` 从 `dfid` 重新派生。
+  - V5 签名（播放地址）：在 Default 签名基础上追加 `key = md5(hash + V5_KEY_SALT + appid + mid + userid)`（小写 hash）。
+  - 通用传输层 `client.rs`：统一默认参数 / 签名 / headers / Cookie / 响应 `data` 提升（成功 `status=1/200` 且 `error_code=0/缺省` 时把 `data` 提升为根并回填 `status`/`error_code`）。
+  - 设备身份补充：匿名请求保持 `dfid = "-"`；随机伪造的 `dfid` 会被上游视为未知设备并返回空播放地址，因此不随机化。
 
 ### 验证情况与说明
 
 - 已自动化验证（`tests/vip_kugou.rs` + `src/vip.rs` + `tests/ui_snapshots.rs`）：完整 Mock 领取流程、所有分支（记录失败、领取失败、升级失败、tvip 重试、非 tvip 已领取、跨天）、去重键写入规则、自动 / 手动触发、开关持久化、未登录快速失败、会话文件解析与设备身份派生、签名与响应提升。
 - **未做真实账号在线验证**：当前环境没有可用的酷狗账号 token；`KugouVipApi` 的 HTTP 调用路径（`ureq` POST 空 body、真实响应字段）只按参考实现对齐并通过了离线单测。若真实接口字段 / 风控有变，可能需要在 `src/providers/kugou/vip.rs` 微调。
-- 真实登录（扫码 / 短信 / 邮箱）与资料刷新为 P1 占位；本版本通过会话文件 / 环境变量接收凭证。**不要把会话文件提交到版本库。**
+- 扫码登录已接入真实协议并通过离线单测 + 联网测试（生成二维码、未扫码等待态轮询）；扫码确认成功后的真实响应字段（token/userid/vip_type/t1 等）按参考实现容错解析，需用真实账号扫码后端到端确认一次。
+- 真实短信/邮箱登录仍未启用（AES/RSA 设备加密协议未移植）；真实账号下的每日 VIP 领取与 VIP 歌曲播放需登录后实测。**不要把会话文件提交到版本库。**
 - 参考仓库根目录未声明 LICENSE；按你的要求忽略其 LICENSE 限制，仅做协议层面的独立实现。
 
 ---

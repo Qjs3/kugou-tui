@@ -84,6 +84,39 @@ impl KugouSession {
         }
     }
 
+    /// Persist the session JSON atomically with owner-only permissions (0600 on Unix).
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建会话目录失败: {e}"))?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(|e| format!("序列化会话失败: {e}"))?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, text).map_err(|e| format!("写入会话失败: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp, path).map_err(|e| format!("保存会话失败: {e}"))?;
+        Ok(())
+    }
+
+    /// Write credentials returned by a login flow into this session.
+    pub fn update_auth(&mut self, userid: &str, token: &str, vip_type: &str, vip_token: &str, t1: &str) {
+        self.userid = userid.to_string();
+        self.token = token.to_string();
+        if !vip_type.is_empty() {
+            self.vip_type = vip_type.to_string();
+        }
+        if !vip_token.is_empty() {
+            self.vip_token = vip_token.to_string();
+        }
+        if !t1.is_empty() {
+            self.t1 = t1.to_string();
+        }
+        self.normalize();
+    }
+
     /// Identity used for dedupe: userid, then session id, then token.
     pub fn identity(&self) -> Option<String> {
         [self.userid.as_str(), self.session_id.as_str(), self.token.as_str()]

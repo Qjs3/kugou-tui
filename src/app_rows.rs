@@ -134,6 +134,14 @@ impl App {
 
     pub fn home_rows(&self) -> Vec<PageRow> {
         let mut rows = Vec::new();
+        if self.songs.is_empty() {
+            rows.push(PageRow::header("在线模式 · 酷狗音乐"));
+            rows.push(PageRow::header("按 / 搜索线上歌曲：输入歌名 / 歌手 / 专辑关键词，Enter 搜索，再 Enter 播放"));
+            rows.push(PageRow::header("登录：按 9 进入账号页 → 登录 → 酷狗 App 扫码（真实二维码，自动轮询）"));
+            rows.push(PageRow::header("提示：VIP / 付费歌曲需要登录并具备相应权益；每日 VIP 可在账号页领取"));
+            rows.push(PageRow::header("社区（C）、分类浏览（B）等本地页面仍可使用；在线歌单/榜单接口可按需扩展"));
+            return rows;
+        }
         rows.push(PageRow::header("推荐歌单"));
         let mut playlists = self.all_playlists();
         playlists.sort_by(|a, b| b.pinned.cmp(&a.pinned));

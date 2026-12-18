@@ -196,6 +196,14 @@ pub struct Song {
     pub translation: Option<String>,
     #[serde(default)]
     pub instrumental: bool,
+    /// Online-provider display fallbacks (not needed by bundled mock songs).
+    #[serde(default)]
+    pub display_artists: Vec<String>,
+    #[serde(default)]
+    pub display_album: Option<String>,
+    /// Kugou `MixSongID` (album_audio_id) used when requesting play URLs.
+    #[serde(default)]
+    pub album_audio_id: Option<String>,
 }
 
 fn default_true() -> bool {

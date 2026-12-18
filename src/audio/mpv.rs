@@ -43,6 +43,8 @@ impl MpvBackend {
             .arg(format!("--input-ipc-server={}", socket_path.display()))
             .arg("--no-input-default-bindings")
             .arg("--msg-level=all=error")
+            // Remote (Kugou CDN) URLs may check the HTTP User-Agent.
+            .arg("--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

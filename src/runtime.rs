@@ -16,8 +16,9 @@ use crate::app::{App, Msg, ResolvedAudio};
 use crate::audio::mock::MockAudioBackend;
 use crate::audio::mpv::MpvBackend;
 use crate::audio::{spawn_audio_backend, AudioBackend, AudioEvent, AudioHandle};
-use crate::config::{AudioBackendKind, Config, Paths};
+use crate::config::{AudioBackendKind, Config, Paths, ProviderKind};
 use crate::cover::KittyCompositor;
+use crate::providers::kugou::{KugouProvider, KugouSession};
 use crate::providers::mock::MockProvider;
 use crate::providers::MusicProvider;
 use crate::storage::SqliteStorage;
@@ -35,7 +36,20 @@ pub fn run(cfg: Config, paths: Paths) -> Result<(), String> {
     std::fs::create_dir_all(&paths.data_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
 
     let store = Arc::new(SqliteStorage::open(&paths.db_file())?);
-    let provider: Arc<dyn MusicProvider> = Arc::new(MockProvider::new(paths.mock_audio_dir()));
+    let provider: Arc<dyn MusicProvider> = match cfg.provider.kind {
+        ProviderKind::Kugou => {
+            let session_path = paths.kugou_session_file(cfg.provider.kugou_session_file.as_deref());
+            let session = match KugouSession::load(&session_path) {
+                Ok(s) => s.unwrap_or_default(),
+                Err(e) => {
+                    tracing::warn!("load kugou session failed: {e}");
+                    KugouSession::default()
+                }
+            };
+            Arc::new(KugouProvider::new(session))
+        }
+        ProviderKind::Mock => Arc::new(MockProvider::new(paths.mock_audio_dir())),
+    };
 
     let (tx, rx) = mpsc::channel::<Msg>();
 

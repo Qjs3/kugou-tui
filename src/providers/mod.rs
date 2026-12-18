@@ -5,6 +5,7 @@
 use std::fmt;
 
 use crate::domain::*;
+use crate::providers::kugou::session::KugouSession;
 
 pub mod assets;
 pub mod kugou;
@@ -68,6 +69,8 @@ pub trait MusicProvider: Send + Sync {
     fn all_artists(&self) -> Vec<Artist> {
         vec![]
     }
+    /// Update the authenticated Kugou session after QR login (no-op for Mock).
+    fn set_kugou_session(&self, _session: &KugouSession) {}
 }
 
 /// Small helper used by UI for resolving display names.

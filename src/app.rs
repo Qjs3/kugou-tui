@@ -21,7 +21,7 @@ use crate::download::{part_path, run_download, DownloadEvent};
 use crate::library::Library;
 use crate::lyrics::{parse_lyrics, LyricDoc};
 use crate::player::{Player, PlayerEffect};
-use crate::providers::kugou::{KugouSession, KugouVipApi};
+use crate::providers::kugou::{KugouAuthBackend, KugouSession, KugouVipApi};
 use crate::providers::MusicProvider;
 use crate::storage::{now_ts, LibraryStore, SqliteStorage};
 use crate::theme::Theme;
@@ -49,6 +49,7 @@ pub enum Msg {
     CoverDone { key: String, result: Result<DecodedCover, String> },
     StreamResolved { token: u64, song_id: String, start_ms: u64, result: Result<StreamInfo, String> },
     Download(DownloadEvent),
+    QrPolled(Result<QrPoll, String>),
     VipDone { identity: String, today: String, result: VipClaimResult, mock_records: Option<Vec<VipRecord>> },
 }
 
@@ -304,6 +305,7 @@ pub struct LoginState {
     pub qr_rows: Vec<String>,
     pub qr_url: String,
     pub qr_ticket: String,
+    pub qr_matrix: Option<Vec<Vec<bool>>>,
     pub qr_kind: QrKind,
 }
 
@@ -322,6 +324,7 @@ impl LoginState {
             qr_rows: Vec::new(),
             qr_url: String::new(),
             qr_ticket: String::new(),
+            qr_matrix: None,
             qr_kind: QrKind::Kugou,
         }
     }
@@ -560,6 +563,8 @@ pub struct App {
     pub last_sync_msg: Option<String>,
     pub browse_tag: Option<String>,
     pub browse_sort: BrowseSort,
+    pub qr_polling: bool,
+    pub last_qr_poll: Instant,
 
     // navigation / focus
     pub route: Route,
@@ -692,8 +697,13 @@ impl App {
             .flatten()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let mut auth: AuthState = auth;
+        if cfg.provider.kind == ProviderKind::Kugou && auth.provider != "kugou" {
+            auth = AuthState::default();
+        } else if cfg.provider.kind == ProviderKind::Mock && auth.provider == "kugou" {
+            auth = AuthState::default();
+        }
         let last_sync_at: Option<i64> = store.get_meta("last_sync_at").ok().flatten().and_then(|s| s.parse().ok());
-        let auth_backend: Arc<dyn AuthBackend> = Arc::new(MockAuth);
 
         // VIP state
         let vip_persisted = store.load_vip_persisted();
@@ -711,6 +721,13 @@ impl App {
             }
         } else {
             None
+        };
+        let auth_backend: Arc<dyn AuthBackend> = if cfg.provider.kind == ProviderKind::Kugou {
+            let sess_arc = Arc::new(std::sync::Mutex::new(kugou_session.clone().unwrap_or_default()));
+            let path = paths.kugou_session_file(cfg.provider.kugou_session_file.as_deref());
+            Arc::new(KugouAuthBackend::new(sess_arc, path))
+        } else {
+            Arc::new(MockAuth)
         };
 
         let mut app = Self {
@@ -744,6 +761,8 @@ impl App {
             last_sync_msg: None,
             browse_tag: None,
             browse_sort: BrowseSort::Default,
+            qr_polling: false,
+            last_qr_poll: Instant::now() - Duration::from_secs(5),
             route: Route::Home,
             back: Vec::new(),
             forward: Vec::new(),
@@ -860,6 +879,9 @@ impl App {
             .iter()
             .filter_map(|id| self.artists.get(id).map(|a| a.name.as_str()))
             .collect();
+        if names.is_empty() && !song.display_artists.is_empty() {
+            return song.display_artists.join(" / ");
+        }
         if names.is_empty() {
             "未知歌手".into()
         } else {
@@ -872,6 +894,7 @@ impl App {
             .as_deref()
             .and_then(|id| self.albums.get(id))
             .map(|a| a.name.clone())
+            .or_else(|| song.display_album.clone())
             .unwrap_or_else(|| "未知专辑".into())
     }
 
@@ -1207,6 +1230,7 @@ impl App {
             Msg::CoverDone { key, result } => self.on_cover_done(key, result),
             Msg::StreamResolved { token, song_id, start_ms, result } => self.on_stream_resolved(token, song_id, start_ms, result),
             Msg::Download(ev) => self.on_download_event(ev),
+            Msg::QrPolled(res) => self.on_qr_polled(res),
             Msg::VipDone { identity, today, result, mock_records } => self.on_vip_done(identity, today, result, mock_records),
         }
     }
@@ -1971,6 +1995,7 @@ impl App {
                 vip: VipInfo { is_vip: true, label: "概念版 VIP（演示）".into(), expires_at: None, daily_claimed_today: false },
             },
             token: "mock-token-demo".into(),
+            kugou: None,
         };
         self.apply_auth_session(session, "已登录演示账号：启动/登录时自动领取每日 VIP");
     }
@@ -1992,24 +2017,44 @@ impl App {
     }
 
     pub fn apply_auth_session(&mut self, session: AuthSession, toast_msg: &str) {
+        let real_kugou = session.kugou.is_some();
+        if let Some(k) = &session.kugou {
+            self.kugou_session = Some(k.clone());
+            self.kugou_session_error = None;
+            self.provider.set_kugou_session(k);
+        }
         self.auth = AuthState {
             user: Some(session.user),
             token: session.token,
-            provider: "mock".into(),
+            provider: if real_kugou { "kugou".into() } else { "mock".into() },
         };
-        self.mock_logged_in = true;
+        if real_kugou {
+            self.mock_logged_in = false;
+        } else if self.cfg.provider.kind == ProviderKind::Mock {
+            self.mock_logged_in = true;
+        }
         self.persist_auth();
         self.overlay = None;
+        self.qr_polling = false;
         self.toast(toast_msg.to_string(), false);
         self.maybe_auto_vip();
     }
 
     pub fn logout_auth(&mut self) {
+        let real = self.auth.user.as_ref().map(|u| u.login_kind.starts_with("kugou_qr")).unwrap_or(false)
+            || self.auth.provider == "kugou";
+        if real {
+            self.kugou_session = None;
+            self.provider.set_kugou_session(&KugouSession::default());
+            let path = self.paths.kugou_session_file(self.cfg.provider.kugou_session_file.as_deref());
+            let _ = std::fs::remove_file(&path);
+        }
         self.auth = AuthState::default();
         self.mock_logged_in = false;
+        self.qr_polling = false;
         self.persist_auth();
         self.overlay = None;
-        self.toast("已退出登录（本地收藏、歌单与下载不受影响）", false);
+        self.toast(if real { "已退出酷狗登录并清除本地会话文件（收藏/歌单/下载不受影响）" } else { "已退出登录（本地收藏、歌单与下载不受影响）" }, false);
     }
 
     pub fn open_login_overlay(&mut self) {
@@ -2023,16 +2068,23 @@ impl App {
         match index {
             0 => match self.auth_backend.begin_qr(QrKind::Kugou) {
                 Ok(ticket) => {
-                    let rows = crate::auth::pseudo_qr_rows(&ticket.url, 13);
+                    let real = self.auth_backend.id() == "kugou";
+                    let rows = if ticket.matrix.is_none() { crate::auth::pseudo_qr_rows(&ticket.url, 13) } else { vec![] };
                     if let Some(Overlay::Login(st)) = &mut self.overlay {
                         st.stage = LoginStage::Qr;
                         st.qr_rows = rows;
                         st.qr_url = ticket.url.clone();
                         st.qr_ticket = ticket.ticket;
+                        st.qr_matrix = ticket.matrix.clone();
                         st.qr_kind = QrKind::Kugou;
                         st.error = None;
-                        st.info = Some(format!("使用酷狗/微信扫码（{kind_label}）：Enter 模拟已完成扫码并确认"));
+                        st.info = Some(if real {
+                            "打开酷狗 App 扫描上方二维码并确认；每 2 秒自动检查，Enter 立即检查，R 刷新".to_string()
+                        } else {
+                            format!("使用酷狗/微信扫码（{kind_label}）：Enter 模拟已完成扫码并确认")
+                        });
                     }
+                    self.last_qr_poll = Instant::now();
                 }
                 Err(e) => {
                     if let Some(Overlay::Login(st)) = &mut self.overlay {
@@ -2041,13 +2093,21 @@ impl App {
                 }
             },
             1 => {
-                if let Some(Overlay::Login(st)) = &mut self.overlay {
+                if self.auth_backend.id() == "kugou" {
+                    if let Some(Overlay::Login(st)) = &mut self.overlay {
+                        st.error = Some("真实酷狗短信登录暂未启用（协议需要 AES/RSA 设备加密），请选择第一项扫码登录".into());
+                    }
+                } else if let Some(Overlay::Login(st)) = &mut self.overlay {
                     *st = LoginState::menu(LoginStage::Sms);
                     st.info = Some("输入手机号 → Tab 到「发送验证码」→ 输入演示验证码 123456 → 登录".into());
                 }
             }
             2 => {
-                if let Some(Overlay::Login(st)) = &mut self.overlay {
+                if self.auth_backend.id() == "kugou" {
+                    if let Some(Overlay::Login(st)) = &mut self.overlay {
+                        st.error = Some("真实酷狗邮箱登录暂未启用，请选择第一项酷狗 App 扫码登录".into());
+                    }
+                } else if let Some(Overlay::Login(st)) = &mut self.overlay {
                     *st = LoginState::menu(LoginStage::Email);
                     st.info = Some("输入邮箱与密码（至少 4 位）→ Tab 到「登录」".into());
                 }
@@ -2064,9 +2124,85 @@ impl App {
         }
     }
 
-    pub fn login_qr_confirm(&mut self) {
+    fn spawn_qr_poll(&mut self, announce: bool) {
         let Some(Overlay::Login(st)) = self.overlay.clone() else { return };
-        let ticket = crate::auth::QrTicket { ticket: st.qr_ticket.clone(), url: st.qr_url.clone() };
+        if st.stage != LoginStage::Qr || st.qr_ticket.is_empty() {
+            return;
+        }
+        if self.qr_polling {
+            return;
+        }
+        self.qr_polling = true;
+        self.last_qr_poll = Instant::now();
+        if announce {
+            if let Some(Overlay::Login(s)) = &mut self.overlay {
+                s.info = Some("正在检查扫码状态…".into());
+            }
+        }
+        let backend = self.auth_backend.clone();
+        let tx = self.msg_tx.clone();
+        let ticket = crate::auth::QrTicket { ticket: st.qr_ticket.clone(), url: st.qr_url.clone(), matrix: None };
+        thread::spawn(move || {
+            let res = backend.poll_qr(&ticket);
+            let _ = tx.send(Msg::QrPolled(res));
+        });
+    }
+
+    fn on_qr_polled(&mut self, res: Result<QrPoll, String>) {
+        self.qr_polling = false;
+        // Ignore late results if the user closed the QR modal meanwhile.
+        let qr_open = matches!(&self.overlay, Some(Overlay::Login(s)) if s.stage == LoginStage::Qr);
+        if !qr_open {
+            return;
+        }
+        match res {
+            Ok(QrPoll::Confirmed(session)) => {
+                let real = session.kugou.is_some();
+                let name = session.user.nickname.clone();
+                let msg = if real { format!("酷狗扫码登录成功：{name}") } else { format!("扫码登录成功：{name}（演示）") };
+                self.apply_auth_session(session, &msg);
+            }
+            Ok(QrPoll::Scanned) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    if s.stage == LoginStage::Qr {
+                        s.info = Some("已扫码，请在手机上确认登录…".into());
+                        s.error = None;
+                    }
+                }
+            }
+            Ok(QrPoll::Waiting) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    if s.stage == LoginStage::Qr {
+                        s.info = Some("等待扫码… 打开酷狗 App 扫一扫（Enter 立即检查，R 刷新二维码）".into());
+                    }
+                }
+            }
+            Ok(QrPoll::Expired) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    if s.stage == LoginStage::Qr {
+                        s.qr_ticket.clear();
+                        s.info = Some("二维码已过期，按 R 重新生成".into());
+                        s.error = Some("二维码已过期，按 R 重新生成".into());
+                    }
+                }
+            }
+            Err(e) => {
+                if let Some(Overlay::Login(s)) = &mut self.overlay {
+                    if s.stage == LoginStage::Qr {
+                        s.error = Some(format!("查询扫码状态失败：{e}（将自动重试）"));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn login_qr_confirm(&mut self) {
+        if self.auth_backend.id() == "kugou" {
+            self.spawn_qr_poll(true);
+            return;
+        }
+        let Some(Overlay::Login(st)) = self.overlay.clone() else { return };
+        let ticket = crate::auth::QrTicket { ticket: st.qr_ticket.clone(), url: st.qr_url.clone(), matrix: st.qr_matrix.clone() };
         match self.auth_backend.poll_qr(&ticket) {
             Ok(QrPoll::Confirmed(session)) => {
                 let name = session.user.nickname.clone();
@@ -2361,6 +2497,13 @@ impl App {
                 } else {
                     self.search.pending_since = None;
                 }
+            }
+        }
+
+        // Real Kugou QR login: poll every 2 seconds while the QR modal is open.
+        if self.auth_backend.id() == "kugou" && !self.qr_polling && self.last_qr_poll.elapsed() >= Duration::from_secs(2) {
+            if matches!(&self.overlay, Some(Overlay::Login(st)) if st.stage == LoginStage::Qr && !st.qr_ticket.is_empty()) {
+                self.spawn_qr_poll(false);
             }
         }
 

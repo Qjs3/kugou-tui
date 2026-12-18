@@ -574,18 +574,27 @@ fn render_login(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState) {
     let theme = app.theme;
     match st.stage {
         LoginStage::Menu => {
-            let inner = modal(frame, area, 68, 15, "登录 / 账号中心（离线演示）", &theme);
+            let real = app.auth_backend.id() == "kugou";
+            let title = if real { "登录 / 酷狗账号（真实扫码）" } else { "登录 / 账号中心（离线演示）" };
+            let inner = modal(frame, area, 68, 15, title, &theme);
             if inner.height < 8 {
                 return;
             }
             let w = inner.width as usize;
             let top = inner.y;
-            let items: [(&str, &str); 4] = [
+            let real_items: [(&str, &str); 4] = [
+                ("▣  酷狗 App 扫码登录（真实）", "终端显示真实登录二维码；打开酷狗 App 扫一扫并确认，自动轮询登录状态"),
+                ("☎  手机号验证码登录", "真实短信登录暂未启用（协议需要 AES/RSA 设备加密），请使用扫码"),
+                ("✉  邮箱 + 密码登录", "真实邮箱登录暂未启用，请使用酷狗 App 扫码登录"),
+                ("👤  我的资料 / 退出登录", "查看酷狗账号、VIP 状态并退出登录（清除本地会话文件）"),
+            ];
+            let demo_items: [(&str, &str); 4] = [
                 ("▣  酷狗 / 微信扫码登录", "终端绘制二维码（演示为伪二维码），Enter 模拟已扫码并确认"),
                 ("☎  手机号验证码登录", "手机号 + 演示验证码 123456；支持发送验证码提示"),
                 ("✉  邮箱 + 密码登录", "合法邮箱 + 至少 4 位密码；昵称取邮箱前缀"),
                 ("👤  我的资料 / 退出登录", "查看当前账号、登录方式、VIP 状态并退出登录"),
             ];
+            let items: [(&str, &str); 4] = if real { real_items } else { demo_items };
             for (i, (title, sub)) in items.iter().enumerate() {
                 let y = top + i as u16;
                 let selected = st.focus == i;
@@ -607,7 +616,12 @@ fn render_login(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState) {
             if let Some(err) = &st.error {
                 frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, msg_y, inner.width, 1));
             } else {
-                frame.render_widget(Paragraph::new(Line::styled(truncate_display("说明：登录为离线 Mock 演示，不访问真实酷狗账号；真实酷狗会话请使用 kugou_session.json", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, msg_y, inner.width, 1));
+                let note = if real {
+                    "真实扫码登录：会话保存到 kugou_session.json（0600），登录成功后自动领取每日 VIP，并用于线上搜索/播放"
+                } else {
+                    "说明：登录为离线 Mock 演示，不访问真实酷狗账号；真实酷狗会话请使用 kugou_session.json"
+                };
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(note, w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, msg_y, inner.width, 1));
             }
             let mut b = LineBuild::new(inner.x, inner.y + inner.height - 2, inner.width);
             b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
@@ -615,32 +629,32 @@ fn render_login(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState) {
             frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 1));
         }
         LoginStage::Qr => {
-            let inner = modal(frame, area, 66, 21, "扫码登录（演示二维码）", &theme);
-            if inner.height < 12 {
+            let real_qr = st.qr_matrix.as_ref().filter(|m| !m.is_empty() && !m[0].is_empty());
+            let title = if app.auth_backend.id() == "kugou" { "扫码登录（酷狗 App 扫一扫）" } else { "扫码登录（演示二维码）" };
+            if let Some(matrix) = real_qr {
+                render_real_qr_panel(frame, app, area, &st, matrix, title, theme);
+                return;
+            }
+            let inner = modal(frame, area, 66, 20, title, &theme);
+            if inner.height < 10 {
                 return;
             }
             let w = inner.width as usize;
             let qr_rows = if st.qr_rows.is_empty() { crate::auth::pseudo_qr_rows(&st.qr_url, 13) } else { st.qr_rows.clone() };
-            let qr_h = qr_rows.len() as u16;
-            let show_qr = inner.height >= qr_h + 5;
+            let max_rows = inner.height.saturating_sub(6) as usize;
             let mut y = inner.y;
-            if show_qr {
-                for row in &qr_rows {
-                    let lead = inner.width.saturating_sub(sw(row) as u16) / 2;
-                    let line = Line::styled(format!("{}{}", " ".repeat(lead as usize), row), Style::default().fg(C_TEXT).bg(C_BG));
-                    frame.render_widget(Paragraph::new(line).style(base_style()), Rect::new(inner.x, y, inner.width, 1));
-                    y += 1;
-                }
-            } else {
-                y += 1;
+            for (i, row) in qr_rows.iter().take(max_rows).enumerate() {
+                let lead = inner.width.saturating_sub(sw(row) as u16) / 2;
+                let line = Line::styled(format!("{}{}", " ".repeat(lead as usize), row), Style::default().fg(C_TEXT).bg(C_BG));
+                frame.render_widget(Paragraph::new(line).style(base_style()), Rect::new(inner.x, y + i as u16, inner.width, 1));
             }
-            let msg_y = y;
-            let info = st.info.clone().unwrap_or_else(|| "Enter 模拟扫码并确认 · R 刷新二维码 · Esc 关闭".into());
-            frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info, w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, msg_y, inner.width, 1));
+            y += qr_rows.len().min(max_rows) as u16;
+            let info = st.info.clone().unwrap_or_else(|| "Enter 模拟扫码并确认 · R 刷新 · Esc 关闭".into());
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info, w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
             if let Some(err) = &st.error {
-                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, msg_y + 1, inner.width, 1));
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y + 1, inner.width, 1));
             } else {
-                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("URL: {}", st.qr_url), w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, msg_y + 1, inner.width, 1));
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("URL: {}", st.qr_url), w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, y + 1, inner.width, 1));
             }
             let btn_y = inner.y + inner.height - 2;
             let mut b = LineBuild::new(inner.x, btn_y, inner.width);
@@ -650,12 +664,157 @@ fn render_login(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState) {
             b.plain("  ", panel_style());
             b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
             frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
-            frame.render_widget(Paragraph::new(Line::styled(truncate_display("演示二维码不可扫描；Enter 直接模拟手机端已确认。真实酷狗扫码登录协议尚未在线验证。", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display("演示二维码不可扫描；Enter 直接模拟手机端已确认。真实酷狗扫码登录需使用 --provider kugou。", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
         }
         LoginStage::Sms => render_login_sms(frame, app, area, st, theme),
         LoginStage::Email => render_login_email(frame, app, area, st, theme),
         LoginStage::Profile => render_login_profile(frame, app, area, st, theme),
     }
+}
+
+/// Render a real QR code: exact module grid with half-block cells on a white
+/// background and white quiet-zone rows. On 80x24 use a borderless full-height
+/// panel; on taller terminals use the usual bordered modal with title.
+fn draw_qr_rows(frame: &mut Frame, x: u16, y: u16, width: u16, rows: u16, matrix: &[Vec<bool>], w_px: usize) {
+    let w = width as usize;
+    let white = Style::default().fg(Color::Rgb(0, 0, 0)).bg(Color::Rgb(255, 255, 255));
+    let white_bg = Style::default().bg(Color::Rgb(255, 255, 255));
+    let lead = w.saturating_sub(w_px) / 2;
+    for ry in 0..rows as usize {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        spans.push(Span::styled(" ".repeat(lead), white_bg));
+        for mx in 0..w_px {
+            let top = matrix.get(ry * 2).and_then(|r| r.get(mx)).copied().unwrap_or(false);
+            let bot = matrix.get(ry * 2 + 1).and_then(|r| r.get(mx)).copied().unwrap_or(false);
+            let ch = match (top, bot) {
+                (true, true) => "█",
+                (true, false) => "▀",
+                (false, true) => "▄",
+                _ => " ",
+            };
+            spans.push(Span::styled(ch, white));
+        }
+        let tail = w.saturating_sub(lead + w_px);
+        spans.push(Span::styled(" ".repeat(tail), white_bg));
+        frame.render_widget(Paragraph::new(Line::from(spans)), Rect::new(x, y + ry as u16, width, 1));
+    }
+}
+
+fn render_real_qr_panel(frame: &mut Frame, app: &mut App, area: Rect, st: &LoginState, matrix: &[Vec<bool>], title: &str, theme: Theme) {
+    let n = matrix.len();
+    let w_px = matrix.iter().map(|r| r.len()).max().unwrap_or(0);
+    if n == 0 || w_px == 0 {
+        return;
+    }
+    let rows = ((n + 1) / 2) as u16; // terminal rows for half-block pixels
+    // Bordered layout: 2 white quiet rows top, QR, 1 white quiet row bottom,
+    // info, buttons, hint = rows + 6 inner lines + 2 border lines.
+    let need_inner = rows + 6;
+    let panel_w = 66u16
+        .min(area.width.saturating_sub(4))
+        .max((w_px as u16 + 8).min(area.width))
+        .min(area.width)
+        .max(1);
+    let white_bg = Style::default().bg(Color::Rgb(255, 255, 255));
+    let ink = Color::Rgb(25, 25, 25);
+
+    if area.height >= need_inner + 2 {
+        // ---------------- Bordered modal layout (tall terminals) ----------------
+        let inner = modal(frame, area, panel_w, need_inner + 2, title, &theme);
+        if inner.height < need_inner {
+            return;
+        }
+        let w = inner.width as usize;
+        let y_quiet_top1 = inner.y;
+        let y_quiet_top2 = inner.y + 1;
+        let y_qr = inner.y + 2;
+        let y_quiet_bottom = y_qr + rows;
+        let y_info = y_quiet_bottom + 1;
+        let y_buttons = y_info + 1;
+        let y_hint = y_buttons + 1;
+        for yy in [y_quiet_top1, y_quiet_top2, y_quiet_bottom] {
+            frame.render_widget(Paragraph::new(Line::styled(" ".repeat(w), white_bg)), Rect::new(inner.x, yy, inner.width, 1));
+        }
+        draw_qr_rows(frame, inner.x, y_qr, inner.width, rows, matrix, w_px);
+        let info = st.info.clone().unwrap_or_else(|| "打开酷狗 App 扫一扫并确认登录".into());
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info, w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y_info, inner.width, 1));
+        let mut b = LineBuild::new(inner.x, y_buttons, inner.width);
+        b.click(" Enter 立即检查 ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_qr_confirm".into()));
+        b.plain("  ", panel_style());
+        b.click(" R 刷新二维码 ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_qr_regen".into()));
+        b.plain("  ", panel_style());
+        b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+        b.plain("   每 2 秒自动检查扫码状态 · 扫码后在手机上确认", Style::default().fg(C_DIM).bg(C_PANEL));
+        frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, y_buttons, inner.width, 1));
+        if let Some(err) = &st.error {
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y_hint, inner.width, 1));
+        } else {
+            let hint = "扫码后在手机上确认；登录成功会自动保存会话（kugou_session.json，0600）并领取每日 VIP";
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display(hint, w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, y_hint, inner.width, 1));
+        }
+        return;
+    }
+
+    if area.height >= rows + 3 {
+        // ---------------- Compact white panel (fits 80x24) ----------------
+        // Layout: [quiet >=1 row] [QR rows] [quiet 1 row] [info] [buttons if room].
+        // Everything below the QR stays on a white background so the bottom
+        // quiet zone is generous even on a 24-row terminal.
+        let h = area.height;
+        let x = area.x + area.width.saturating_sub(panel_w) / 2;
+        let rect = Rect::new(x, area.y, panel_w, h);
+        frame.render_widget(Clear, rect);
+        frame.render_widget(Block::default().style(white_bg), rect);
+        let top_quiet = h.saturating_sub(rows + 3).clamp(1, 4);
+        let y_qr = rect.y + top_quiet;
+        let y_quiet_bottom = y_qr + rows;
+        let y_info = y_quiet_bottom + 1;
+        let y_buttons = y_info + 1;
+        let w = rect.width as usize;
+        // Fill explicit quiet rows (in case a previous frame drew here).
+        for yy in 0..top_quiet {
+            frame.render_widget(Paragraph::new(Line::styled(" ".repeat(w), white_bg)), Rect::new(rect.x, rect.y + yy, rect.width, 1));
+        }
+        frame.render_widget(Paragraph::new(Line::styled(" ".repeat(w), white_bg)), Rect::new(rect.x, y_quiet_bottom, rect.width, 1));
+        draw_qr_rows(frame, rect.x, y_qr, rect.width, rows, matrix, w_px);
+        // Info line on white: error in red, otherwise title + status in dark ink.
+        let info_line = if let Some(err) = &st.error {
+            format!("⚠ {err}")
+        } else {
+            let info = st.info.clone().unwrap_or_else(|| "打开酷狗 App 扫一扫并确认登录".into());
+            format!("{title} · {info}")
+        };
+        let info_style = if st.error.is_some() {
+            Style::default().fg(Color::Rgb(176, 24, 24)).bg(Color::Rgb(255, 255, 255)).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(ink).bg(Color::Rgb(255, 255, 255)).add_modifier(Modifier::BOLD)
+        };
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info_line, w), info_style)).style(white_bg), Rect::new(rect.x, y_info, rect.width, 1));
+        if y_buttons < rect.y + rect.height {
+            let mut b = LineBuild::new(rect.x, y_buttons, rect.width);
+            let quiet_btn = Style::default().fg(ink).bg(Color::Rgb(232, 232, 232));
+            b.click(" Enter 立即检查 ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_qr_confirm".into()));
+            b.plain("  ", white_bg);
+            b.click(" R 刷新二维码 ", quiet_btn, app, HitAction::OverlayButton("login_qr_regen".into()));
+            b.plain("  ", white_bg);
+            b.click(" 关闭 (Esc) ", quiet_btn, app, HitAction::OverlayButton("login_close".into()));
+            frame.render_widget(Paragraph::new(b.line()).style(white_bg), Rect::new(rect.x, y_buttons, rect.width, 1));
+        }
+        return;
+    }
+
+    // Not enough room for the full QR: explain instead of drawing a broken code.
+    let inner = modal(frame, area, panel_w, 9, title, &theme);
+    frame.render_widget(
+        Paragraph::new(Line::styled("终端高度不足，无法完整显示二维码；请最大化终端后按 R 刷新", Style::default().fg(C_WARN).bg(C_PANEL).add_modifier(Modifier::BOLD))),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+    );
+    let btn_y = inner.y + inner.height - 2;
+    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+    b.click(" R 刷新 ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_qr_regen".into()));
+    b.plain("  ", panel_style());
+    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
 fn input_line_text(text: &str, cursor: usize, focused: bool, mask: bool) -> String {
