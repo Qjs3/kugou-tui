@@ -48,6 +48,24 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 ```
 
 首次运行会在 `$XDG_CONFIG_HOME/kugou-tui/config.toml` 写入默认配置。数据在 `$XDG_DATA_HOME/kugou-tui/`（`data.db`、`logs/kgm.log`、`kugou_session.json`），缓存在 `$XDG_CACHE_HOME/kugou-tui/`（Mock 音频物化目录）。
+### Arch Linux 打包（makepkg）
+
+本项目使用 `packaging/arch/PKGBUILD` 通过 `makepkg` 输出 Arch 软件包（后续发布/更新也统一走这个流程；`PKGBUILD` 会构建当前仓库 checkout，并运行测试 `check()`）：
+
+```bash
+cd /home/evan/Project/kugou-tui/packaging/arch
+makepkg -f          # 生成 kgm-<版本>-<pkgrel>-x86_64.pkg.tar.zst
+# 可选：直接安装到本机
+sudo pacman -U ./kgm-0.1.0-1-x86_64.pkg.tar.zst
+# 或者构建 + 安装依赖 + 安装：makepkg -sfi
+# 跳过测试快速打包：makepkg -f --nocheck
+```
+
+- 安装内容：`/usr/bin/kgm`、MIT 许可证、README、示例配置与会话样例（`/usr/share/doc/kgm/`）
+- 依赖：`glibc`、`gcc-libs`；构建依赖：`cargo`、`rust`、`gcc`；可选依赖：`mpv`（播放）、`ffmpeg`（mpv 频谱）
+- 发布新版本时同步修改 `Cargo.toml` 与 `packaging/arch/PKGBUILD` 的 `pkgver`（以及需要时的 `pkgrel`），然后重新 `makepkg -f`
+- `.SRCINFO` 已生成：`makepkg --printsrcinfo > .SRCINFO`
+
 
 ### 首分钟体验路线
 

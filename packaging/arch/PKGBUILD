@@ -1,0 +1,47 @@
+# Maintainer: kgm contributors
+# Local-tree Arch package: run `makepkg -f` from packaging/arch.
+# Builds the current repository checkout in ../../ and packages target/release/kgm.
+pkgname=kgm
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Kugou Music concept TUI client (online QR login, cloud sync, offline mock library)"
+arch=('x86_64' 'aarch64')
+url=""
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+makedepends=('cargo' 'rust' 'gcc')
+optdepends=(
+  'mpv: audio playback backend (otherwise silent mock backend)'
+  'ffmpeg: real-time spectrum visualizer for the mpv backend'
+)
+provides=('kugou-tui')
+conflicts=()
+options=(!lto)
+source=()
+sha256sums=()
+
+build() {
+  local repo_root
+  repo_root="$(cd "$startdir/../.." && pwd)"
+  cd "$repo_root"
+  export CARGO_TARGET_DIR="$repo_root/target"
+  cargo build --release --locked --bin kgm
+}
+
+check() {
+  local repo_root
+  repo_root="$(cd "$startdir/../.." && pwd)"
+  cd "$repo_root"
+  export CARGO_TARGET_DIR="$repo_root/target"
+  cargo test --locked
+}
+
+package() {
+  local repo_root
+  repo_root="$(cd "$startdir/../.." && pwd)"
+  install -Dm755 "$repo_root/target/release/kgm" "$pkgdir/usr/bin/kgm"
+  install -Dm644 "$repo_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$repo_root/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 "$repo_root/config.example.toml" "$pkgdir/usr/share/doc/$pkgname/config.example.toml"
+  install -Dm644 "$repo_root/kugou_session.example.json" "$pkgdir/usr/share/doc/$pkgname/kugou_session.example.json"
+}
