@@ -10,7 +10,7 @@ use crate::config::{AudioBackendKind, Config, ProviderKind};
 pub enum ProviderArg {
     /// Offline demo library + deterministic Mock daily-VIP API
     Mock,
-    /// Offline demo library + real Kugou daily-VIP protocol (needs a session)
+    /// Real online Kugou library/login/cloud (can also be selected in TUI Settings)
     Kugou,
 }
 
@@ -28,7 +28,7 @@ pub enum AudioArg {
 #[command(
     name = "kgm",
     version,
-    about = "酷狗音乐概念版 TUI 客户端（Mock 数据可播放 / Kitty 封面 / 自动领取每日 VIP）",
+    about = "酷狗音乐概念版 TUI 客户端（离线 Mock / 酷狗在线 / Kitty 封面 / 云端歌单与喜欢）",
     long_about = None
 )]
 pub struct Cli {

@@ -15,14 +15,10 @@ fn main() {
 fn real_main(cli: Cli) -> Result<(), String> {
     let paths = Paths::resolve(cli.config.as_deref(), cli.data_dir.as_deref());
     let existed = paths.config_file.exists();
-    let mut cfg = Config::load_or_default(&paths.config_file)?;
-    cli.apply(&mut cfg);
-    if !existed {
-        // Write a first-run config so users can discover and edit all options.
-        let _ = cfg.save(&paths.config_file);
-    }
 
     if cli.print_config {
+        let mut cfg = Config::load_or_default(&paths.config_file)?;
+        cli.apply(&mut cfg);
         println!("# config: {}", paths.config_file.display());
         println!("# data:   {}", paths.data_dir.display());
         println!("# cache:  {}", paths.cache_dir.display());
@@ -33,21 +29,45 @@ fn real_main(cli: Cli) -> Result<(), String> {
     // File logging (never stdout: the TUI owns the terminal).
     let _log_guard = init_logging(&paths);
 
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        config = %paths.config_file.display(),
-        data = %paths.data_dir.display(),
-        provider = ?cfg.provider.kind,
-        audio = ?cfg.audio.backend,
-        "kgm starting"
-    );
+    let mut first_launch = true;
+    loop {
+        let mut cfg = Config::load_or_default(&paths.config_file)?;
+        // Command line overrides apply to the initial launch only. Settings
+        // changed inside the TUI are saved to config.toml and take effect on
+        // the in-process restart without being overridden again.
+        if first_launch {
+            cli.apply(&mut cfg);
+        }
+        if first_launch && !existed {
+            // Write a first-run config so users can discover and edit all options.
+            let _ = cfg.save(&paths.config_file);
+        }
 
-    let result = kugou_tui::runtime::run(cfg, paths);
-    match &result {
-        Ok(()) => tracing::info!("kgm exited cleanly"),
-        Err(e) => tracing::error!("kgm exited with error: {e}"),
+        tracing::info!(
+            version = env!("CARGO_PKG_VERSION"),
+            config = %paths.config_file.display(),
+            data = %paths.data_dir.display(),
+            provider = ?cfg.provider.kind,
+            audio = ?cfg.audio.backend,
+            "kgm starting"
+        );
+
+        match kugou_tui::runtime::run(cfg, paths.clone()) {
+            Ok(kugou_tui::runtime::RunExit::Quit) => {
+                tracing::info!("kgm exited cleanly");
+                return Ok(());
+            }
+            Ok(kugou_tui::runtime::RunExit::Restart) => {
+                tracing::info!("kgm restarting with updated config");
+                first_launch = false;
+                continue;
+            }
+            Err(e) => {
+                tracing::error!("kgm exited with error: {e}");
+                return Err(e);
+            }
+        }
     }
-    result
 }
 
 fn init_logging(paths: &Paths) -> Option<tracing_appender::non_blocking::WorkerGuard> {

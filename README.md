@@ -1,6 +1,6 @@
 # kgm — 酷狗音乐概念版 TUI 客户端
 
-终端里的音乐播放器：**键盘优先、鼠标可选、逐句歌词、底部全局播放条**，内置一套完全离线、可真实出声的 Mock 曲库，并复刻了 [e-cells/E-cells-Music](https://github.com/e-cells/E-cells-Music) 的**每日 VIP 自动领取**流程（Mock 演示 + 酷狗真实协议实现）。使用 `--provider kugou` 可进入**在线模式**：真实酷狗 App 扫码登录（终端真二维码）、在线搜索歌曲、解析播放地址、KRC 逐字歌词与在线封面，并把**喜欢的音乐和自建歌单同步到酷狗云端**。封面默认使用 Unicode 半块真实图像渲染（Kitty 像素图可选）。
+终端里的音乐播放器：**键盘优先、鼠标可选、逐句歌词、底部全局播放条**，内置一套完全离线、可真实出声的 Mock 曲库，并复刻了 [e-cells/E-cells-Music](https://github.com/e-cells/E-cells-Music) 的**每日 VIP 自动领取**流程（Mock 演示 + 酷狗真实协议实现）。在线模式支持真实酷狗 App 扫码登录（终端真二维码）、在线搜索歌曲、解析播放地址、KRC 逐字歌词与在线封面，并把**喜欢的音乐和自建歌单同步到酷狗云端**。封面自动检测：Kitty 终端显示 Kitty 像素图，其他终端显示 Unicode 半块真实图像。**所有配置都可在 TUI 的「设置」页（按 `8`）分类修改并自动保存**，无需启动参数或手动编辑配置文件。
 
 > 本项目为学习交流用途；Mock 曲库（12 首合成音频、封面、歌词）全部由脚本从零生成，无第三方版权素材。真实酷狗接口仅调用账号自身可领取的每日 VIP 福利，不绕过付费 / VIP 限制。
 
@@ -13,30 +13,32 @@
 ```bash
 cd /home/evan/Project/kugou-tui
 
-# 1) 默认：自动选择 mpv（找不到则无声 Mock 后端回退）
+# 1) 默认启动：自动选择 mpv（找不到则无声 Mock 后端回退）
 cargo run --release
-
-# 2) 无声演示：模拟时钟、频谱、全流程可测（不需要声卡 / mpv）
-cargo run --release -- --audio mock
-
-# 3) 强制 mpv；无音频设备时可把 mpv 输出切到 null（仍完整走 IPC 播放、暂停、seek）
-KGM_MPV_AO=null cargo run --release -- --audio mpv
-
-# 3.5) 在线模式（真实酷狗扫码登录 + 在线搜索/播放/歌词/封面）
-#     启动后按 0 直接显示酷狗登录二维码（或 9 进入账号页 → 登录）→ 用酷狗 App 扫一扫
-cargo run --release -- --provider kugou
 # 或直接运行已构建的二进制
-./target/release/kgm --provider kugou
+./target/release/kgm
+
+# 2) 所有配置都在 TUI 内：按 8 打开「设置」，分类修改后自动保存：
+#    外观与封面 / 导航与交互 / 播放与音质 / 歌词与可视化 /
+#    曲库与在线账号 / 云同步 / 音频输出与高级选项 / 每日 VIP / 数据与帮助
+#    · 在线模式：设置 → 曲库与在线账号 → 曲库/账号模式 切到「酷狗在线」，自动重启
+#    · 音频后端：设置 → 音频输出与高级选项 → 音频后端（自动/mpv/Mock），自动重启
+#    · 封面协议/主题/音量/播放模式/倍速/音质/歌词偏移/可视化/同步地址/令牌 等全部可在设置页操作
+#    · 在线模式下按 0 显示酷狗登录二维码，扫码后即可搜索播放并同步云端歌单与「我喜欢」
+
+# 3) 无声演示：设置页把音频后端切到「Mock（模拟）」（或临时用旧参数 --audio mock）
+# 4) 无音频设备时：设置页 → 音频输出与高级选项 → mpv 音频输出填 null（或临时 KGM_MPV_AO=null）
+# 5) 启动参数仍兼容（--provider / --audio），但不再是必需：用设置页切换即可
 
 # 4) 使用示例配置 / 自定义数据目录 / 打印生效配置
 cargo run --release -- --config ./config.example.toml --data-dir /tmp/kgm-data
 cargo run --release -- --print-config
 
-# 5) 自动化测试（140 个测试通过；mpv smoke 与真实酷狗联网测试默认 ignored）
+# 6) 自动化测试（141 个测试通过；mpv smoke 与真实酷狗联网测试默认 ignored）
 cargo test
 KGM_MPV_AO=null cargo test --test mpv_smoke -- --ignored --nocapture   # 可选：真实 mpv 冒烟
 
-# 6) 调试：把任意界面渲染到 TestBackend 并打印（home / search / nowplaying / add / help / queue / editor）
+# 7) 调试：把任意界面渲染到 TestBackend 并打印（home / search / nowplaying / add / help / queue / editor）
 DUMP_SCREEN=nowplaying DUMP_PROTO=tile cargo run --example dump_screens -- 80 24
 DUMP_SCREEN=nowplaying DUMP_SONG=s02 DUMP_SEEK_MS=1400 cargo run --example dump_screens -- 80 24  # 逐字高亮
 DUMP_SCREEN=nowplaying DUMP_VIZ=1 DUMP_VIZ_STYLE=braille cargo run --example dump_screens -- 140 30
@@ -49,11 +51,11 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 
 1. 启动后按 `/` 进入搜索（自动聚焦输入框），输入 `夜航` —— **输入框内 Space、P、N、Q 等输入字符，不会触发全局播放键**。
 2. `Enter` 提交搜索并记入历史（输入时会 200ms 防抖自动搜索）；再次 `Enter` 播放选中的《夜航船》。
-3. `Tab` 展开正在播放：封面（默认 Unicode 半块真实图像，可在设置切换 Kitty 像素图等）、逐句歌词、底部控制区。
+3. `Tab` 展开正在播放：封面（Kitty 终端自动使用 Kitty 像素图，其他终端使用 Unicode 半块真实图像；设置页可切换协议）、逐句歌词、底部控制区。
 4. `V` 开可视化（Mock 后端）、`T` 切译文、`←/→` 5 秒、`Shift+←/→` 30 秒、`J/K` 手动滚歌词（暂停跟随，`R` 恢复）、鼠标点歌词跳转。
 5. `A` 加入歌单（弹层里 Space 勾选、Tab 到「确认加入」、Enter；也可以新建歌单并同时加入），`F` 红心，`Q` 队列抽屉。
 6. `9` 打开账号页 → `Enter`「登录演示账号（Mock）」→ 自动走一遍 e-cells 每日 VIP 领取流程（查记录 → 领取 → 等待 1s → 升级概念版 VIP），状态持久化 + 当日去重。
-7. 在线模式（`--provider kugou`）：按 `/` 搜索任意在线歌曲 → `Enter` 播放；按 `0` 直接显示酷狗登录二维码（已登录时打开个人资料；也可 `9` 进账号页选「登录」或「扫码登录」）→ 终端显示真二维码（半块字符渲染，80×24 也可完整显示）→ 打开酷狗 App「扫一扫」并确认 → 每 2 秒自动检查，成功自动关闭弹层并保存会话；过期按 `R` 刷新。
+7. 在线模式：按 `8` → 曲库与在线账号 → 将「曲库 / 账号模式」切到「酷狗在线」（自动重启；也可临时启动时加 `--provider kugou`）；按 `/` 搜索任意在线歌曲 → `Enter` 播放；按 `0` 直接显示酷狗登录二维码（已登录时打开个人资料；也可 `9` 进账号页选「登录」或「扫码登录」）→ 终端显示真二维码（半块字符渲染，80×24 也可完整显示）→ 打开酷狗 App「扫一扫」并确认 → 每 2 秒自动检查，成功自动关闭弹层并保存会话；过期按 `R` 刷新。
 
 ---
 
@@ -105,7 +107,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 - **分类浏览 / 推荐首页 / 新专辑 / 相似推荐 / 标签排序（P1）**：新增 `Browse` 页（侧边栏「分类浏览」或 `B`）：标签筛选行按 `Enter` 在「全部 → 各标签」间循环，排序行按 `Enter` 在 默认/标题/时长/歌手 间循环，歌曲行播放；首页新增「新专辑」「相似推荐」（共享标签 ×2、同歌手 ×3、同专辑 ×1 打分取前 4）与「探索 → 分类浏览」入口。测试覆盖标签循环与过滤、四种排序、首页新区块、相似度约束，以及搜索框内输入 `b` 不误触页面切换。
 - **音质热切换 / 预加载（P1 完善）**：设置页「音质」切换后立即在当前进度重新解析并加载当前歌曲（不新增最近播放记录，暂停状态保持暂停）；MockProvider 音源解析与音频缓存物化继续复用，新增下一首预加载。
 - **后台控制接口（P1）**：新增 `src/media_controls.rs`：`MediaControls` trait（`update_now_playing`、`poll_commands`、`backend_name`）、`MediaCommand`、默认 `NoopMediaControls`（终端下直接省略）与测试/参考适配器 `RecordingMediaControls`；桌面端可据此接入 MPRIS / Windows SMTC / macOS Now Playing，不影响 `Player` 核心。
-- **在线模式（真实酷狗）**：`--provider kugou` 下账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 尽量生成最小二维码矩阵（37×37 或 41×41），用 Unicode 半块字符 + 白色静区在终端渲染（80×24 使用全宽白底紧凑面板并把状态显示在右侧静区之外，≥30 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。**酷狗云端同步**已接通：启动/登录自动拉取「我喜欢」和自建歌单，红心/歌单增删等操作异步回写云端，账号页「☁ 酷狗云端同步」可手动双向同步；在线歌曲元数据持久化到 SQLite `songs` 表。**封面修复**：`cover_protocol = "auto"` 现在始终用 Unicode 半块真实图像渲染（3 字节 RGB 着色）；Kitty 像素图改为显式 `cover_protocol = "kitty"` 或 `KGM_FORCE_KITTY=1` 启用，避免终端环境变量误判导致封面框空白/纯色块。其余外部依赖（真实短信/邮箱登录、在线专辑/歌手/榜单、公共线上社区、MPRIS D-Bus、真实账号下的 VIP 领取实测）仍未完成，见第 6 节。
+- **在线模式（真实酷狗）**：`--provider kugou` 下账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 尽量生成最小二维码矩阵（37×37 或 41×41），用 Unicode 半块字符 + 白色静区在终端渲染（80×24 使用全宽白底紧凑面板并把状态显示在右侧静区之外，≥30 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。**酷狗云端同步**已接通：启动/登录自动拉取「我喜欢」和自建歌单，红心/歌单增删等操作异步回写云端，账号页「☁ 酷狗云端同步」可手动双向同步；在线歌曲元数据持久化到 SQLite `songs` 表。**封面**：`cover_protocol = "auto"` 自动检测终端：Kitty（`KITTY_WINDOW_ID` / `TERM` 含 kitty 等）使用 Kitty 像素图（已在真实 kitty 0.51 中截图验证大图与底部栏缩略图），其他终端使用 Unicode 半块真实图像（不依赖 `COLORTERM` 探测、不会退化成纯色块）。设置页可显式切换 `auto / kitty / halfblock / tile / ascii / off`。**设置页**：按 `8` 打开，分类覆盖全部配置项，字符串项（会话文件 / 同步地址与令牌 / mpv 与 ffmpeg 路径 / mpv 参数）用弹层输入编辑；切换曲库模式、音频后端或 mpv/ffmpeg 路径会自动重启应用应用新配置。其余外部依赖（真实短信/邮箱登录、在线专辑/歌手/榜单、公共线上社区、MPRIS D-Bus、真实账号下的 VIP 领取实测）仍未完成，见第 6 节。
 
 P2 中依赖远端服务的部分（真实托管云同步/线上评论关注）需要外部接口与授权，当前以上述本地实现 + 接口预留交付。
 
@@ -360,6 +362,7 @@ KUGOU_USERID=... KUGOU_TOKEN=... KUGOU_DFID=... ./target/release/kgm --provider 
 
 ### 在线模式使用说明（真实酷狗）
 
+- **开启在线模式**：按 `8` 打开设置 → 「曲库与在线账号」→ 选中「曲库 / 账号模式」按 `Enter` 切到「酷狗在线（真实登录/搜索/云端）」，应用会自动重启；也可以沿用启动参数 `--provider kugou`（仅作为快捷方式）。
 - **扫码登录**：按 `0` 直接弹出真实登录二维码（已登录时会打开个人资料；也可按 `9` 进账号页，选「登录 / 注册」→ Enter → 第一项「酷狗 App 扫码登录（真实）」）。弹层会显示真实登录二维码（37×37 或 41×41 模块，按 Unicode 半块字符渲染，白底黑块并带白色静区；80×24 终端使用全宽白底紧凑面板，二维码右侧留出 ≥4 列静区后显示扫码状态，终端更矮时会提示最大化终端）。
   - 打开手机酷狗 App「扫一扫」扫描并确认；程序每 2 秒自动查询状态：等待扫码 / 已扫码待确认 / 登录成功 / 已过期。
   - `Enter` 立即检查，`R` 重新生成二维码，`Esc` 关闭；登录成功后自动关闭弹层，提示「酷狗扫码登录成功：昵称」，会话写入 `kugou_session.json`（0600）并触发每日 VIP 自动领取。
@@ -494,19 +497,35 @@ pub trait AudioBackend: Send {
 - **切歌竞态**：每次装载递增 `load_token`；过期的 `StreamResolved` / `on_stream_failed` 直接忽略。搜索用递增 `req_id` 丢弃旧结果；歌词 / 封面用 `song_id` / `key` 校验。
 - **加载超时**：`Loading` 超过 15 秒按错误处理（重试一次后跳过）。
 - **列表空状态**：收藏 / 最近播放 / 队列 / 搜索无结果 / 下载管理均有图标 + 文案 + 下一步提示。
-- **封面协议与可靠性**：`auto` 始终选择 Unicode 半块图像（真实 24-bit 色彩，不依赖 `COLORTERM` / Kitty 环境变量探测，不会退化成空白框或纯色块）；Kitty 像素图需显式设置 `cover_protocol = "kitty"` 或 `KGM_FORCE_KITTY=1`。设置页可切换 `auto / kitty / halfblock / tile / ascii / off`。封面加载中保留旧图直到新图解码完成（不闪烁）；Kitty 图片在弹层打开时删除避免透出，关闭后重发；退出 / 尺寸变化由合成器去重或重发。
+- **封面协议与可靠性**：`auto` 检测到 Kitty（`KITTY_WINDOW_ID` / `TERM_PROGRAM=kitty` / `TERM` 含 `kitty`、`ghostty`、`wezterm`）时使用 Kitty 像素图，否则使用 Unicode 半块真实图像（真实 24-bit 色彩，不依赖 `COLORTERM` 探测、不会退化成空白框或纯色块）。可在设置页切换 `auto / kitty / halfblock / tile / ascii / off`，或设置 `cover_protocol = "kitty"` / `KGM_FORCE_KITTY=1` 强制 Kitty。封面加载中保留旧图直到新图解码完成（不闪烁）；Kitty 图片在弹层打开时删除避免透出，关闭后重发；退出 / 尺寸变化由合成器去重或重发。已在真实 kitty 0.51 通过远程控制截图验证 Kitty 大封面与底部缩略图正常显示。
 - 日志：`<data_dir>/logs/kgm.log`（`RUST_LOG=debug` 可加详细度），记录启动参数、后端起停、歌词 / 封面失败、持久化失败等；不向 stdout 输出。
 
 ---
 
 ## 10. 配置
 
-见 `config.example.toml`（字段带注释）。关键项：
+**所有配置都可以直接在 TUI 中修改**：按 `8` 进入「设置」页，按分类编辑并自动保存到 `$XDG_CONFIG_HOME/kugou-tui/config.toml`：
+
+| 分类 | 包含项 |
+|---|---|
+| 外观与封面 | 封面协议、主题模式（midnight / 跟随封面 WCAG 校验）、侧边栏默认折叠 |
+| 导航与交互 | 导航键模式（hjkl / 方向键）、鼠标悬停高亮 |
+| 播放与音质 | 播放模式、音量 ±5%、音质（标准/高品/无损，热切换）、倍速、启动时恢复播放 |
+| 歌词与可视化 | 双语歌词、歌词偏移 ±100ms、可视化开关/样式/帧率上限 |
+| 曲库与在线账号 | 曲库/账号模式（Mock / 酷狗在线，切换自动重启）、酷狗会话文件路径（弹层输入） |
+| 云同步 | 自定义同步地址（URL）、同步令牌（Bearer，弹层输入、界面掩码）、立即同步 |
+| 音频输出与高级选项 | 音频后端（自动/mpv/Mock，切换自动重启）、mpv 路径 / --ao / 额外参数、ffmpeg 路径（弹层输入） |
+| 每日 VIP | 自动领取、立即领取、账号与 VIP 详情 |
+| 数据与帮助 | 快捷键帮助、配置与数据路径、保存并退出 |
+
+字符串配置项通过弹层输入（`Enter` 保存、`Ctrl+U` 清空、`Esc` 取消）；切换曲库/音频后端或工具路径会自动在进程内重启应用使新配置生效。命令行 `--provider` / `--audio`、环境变量仍兼容（仅作为可选快捷方式 / 未填写配置项时的回退），但不再是必需。
+
+配置文件仍可在需要时手动查看/备份，见 `config.example.toml`（字段带注释）。关键项：
 
 ```toml
 version = 2
 # [ui]
-cover_protocol = "auto"     # auto | kitty | halfblock | tile | ascii | off
+cover_protocol = "auto"     # auto（Kitty 优先，否则半块）| kitty | halfblock | tile | ascii | off
 theme = "midnight"          # midnight | cover（实际由 follow_cover_theme 控制）
 follow_cover_theme = false  # 跟随封面主色（WCAG 对比度校验）
 nav_mode = "hjkl"           # hjkl | arrows（F2 也可切换）
@@ -527,7 +546,7 @@ kind = "mock"               # mock | kugou
 ```
 配置迁移：v0（无 `version`）→ v1 补 `version` 并把 `[provider].type` 改名为 `kind`；v1 → v2 补齐 `ui.nav_mode = "hjkl"`、`ui.mouse_hover = true` 并写入 `version = 2`。测试覆盖 v0/v1/v2 往返与未来版本拒绝。
 
-环境变量：`KGM_FORCE_KITTY=1`（把当前终端当作 Kitty，用于 tmux 透传 / 强制测试）、`KGM_MPV_AO=null`、`KGM_MPV_BIN`、`KGM_MPV_EXTRA_ARGS`、`KGM_FFMPEG_BIN`（mpv 频谱 tap 使用的 ffmpeg，可指定绝对路径）、`KGM_SYNC_URL` / `KGM_SYNC_TOKEN`（可选 HTTP 云同步端点与 Bearer 令牌）、`KUGOU_SESSION_FILE`、`KUGOU_USERID`、`KUGOU_TOKEN`、`KUGOU_DFID`、`KUGOU_GATEWAY`。
+环境变量（可选备用；均可在设置页配置）：`KGM_FORCE_KITTY=1`（强制 Kitty 封面，用于测试/tmux 透传）、`KGM_MPV_AO`、`KGM_MPV_BIN`、`KGM_MPV_EXTRA_ARGS`、`KGM_FFMPEG_BIN`、`KGM_SYNC_URL` / `KGM_SYNC_TOKEN`（自定义 HTTP 同步端点与 Bearer 令牌）、`KUGOU_SESSION_FILE`、`KUGOU_USERID`、`KUGOU_TOKEN`、`KUGOU_DFID`、`KUGOU_GATEWAY`。设置页填写的值优先于环境变量。
 
 ---
 
@@ -554,7 +573,7 @@ kind = "mock"               # mock | kugou
 - `tests/search.rs`：曲库完整性、五类搜索与大小写 / 标签匹配、歌词原文与译文命中、空查询 / 无结果、原始歌词各形态、音频物化与复用、不可播 `Restricted`、一次性网络失败后成功、详情页一致性、封面 PNG 解码。
 - `tests/vip_kugou.rs`：未登录快速失败不触网、会话文件解析 / 归一化 / 身份回退、缺失 / 损坏会话提示、领取分支矩阵（记录失败、领取失败、升级失败仍成功、非 tvip 已领取、昨日记录不算今天）。
 - `src/vip.rs` 单测：完整流程调用序列、tvip 再次升级、升级失败仍记已领取、查询 / 领取异常、去重键只在成功 / 已领取后推进、自动开关 / 登出 / 换日条件。
-- `src/cover.rs` 单测：`auto` 始终 halfblock、显式 Kitty/Tile/Ascii/Off 生效、Kitty 分片转义格式与单块 `m=0`、合成器去重 / 移动重发 / 清理、半块 / ASCII 尺寸、坏图解码失败、主色簇偏爱高饱和多数色；`src/providers/kugou/cloud.rs` 单测覆盖云端歌单/歌曲解析、hash 校验、同步状态与上传去重；`crypto.rs` 单测覆盖 AES 往返与 RSA PKCS#1 输出。
+- `src/cover.rs` 单测：`auto` 在 Kitty 环境选 Kitty、否则 halfblock，显式 Kitty/Tile/Ascii/Off 生效、Kitty 分片转义格式与单块 `m=0`、合成器去重 / 移动重发 / 清理、半块 / ASCII 尺寸、坏图解码失败、主色簇偏爱高饱和多数色；`src/providers/kugou/cloud.rs` 单测覆盖云端歌单/歌曲解析、hash 校验、同步状态与上传去重；`crypto.rs` 单测覆盖 AES 往返与 RSA PKCS#1 输出。
 - `src/theme.rs` 单测：midnight 与 9 种封面主色（黑/白/深蓝/浅黄/红/绿/紫/灰/亮黄）派生的主题全部满足强调色/背景、文字/强调色、强调色2/背景与面板、文字/选中底色 ≥ 4.5:1；确定性；极端对比度计算。
 - `src/lyrics.rs`（逐字/KRC 单测）：KRC 编码往返（zlib+XOR+4 字节头+base64）、解析行/逐字时间/offset、`[language:…]` 翻译变体（时间戳/行序/URL-safe base64/非法载荷忽略）、非法输入报错、`word_state` 边界、`marked_chars` 空格与文本不一致回退。
 - `src/viz.rs` 单测：440 Hz 正弦峰值落在预期频带、静音/短块保持平坦、多频混合与范围钳制。
@@ -573,7 +592,7 @@ kind = "mock"               # mock | kugou
 - **提示栏例外**：正在播放页底部是通栏进度条，因此不显示动态提示栏（弹层打开时除外）。
 - **歌词垂直对称**：当前行固定在右栏垂直中线，前后句围绕它上下分布；因为原文 + 译文行高不同、首尾句可能没有足够歌词，视觉上不是严格逐行镜像对称。
 - **可视化同步与成本**：mpv 的频谱来自独立 ffmpeg 进程（`-re` 实时解码当前文件），与 mpv 实际输出可能有百毫秒级漂移；每次 seek / 变速会重启 ffmpeg tap（短暂空窗）；远程 URL 也交给 ffmpeg 解码。无法启动 ffmpeg 时自动降级关闭。Mock 频谱仍是按播放时间合成的演示数据。
-- **Kitty 图片**：只直接支持 Kitty 协议终端（及 Ghostty / WezTerm 等兼容终端）；未实现 tmux 透传、Sixel。默认 `auto` 使用半块图像（所有现代终端可用）；想让 Kitty 终端启用像素级大图可设置 `cover_protocol = "kitty"` 或 `KGM_FORCE_KITTY=1`。
+- **Kitty 图片**：支持 Kitty 协议终端（及 Ghostty / WezTerm 等兼容终端）；默认 `auto` 在检测到 Kitty 时使用像素图，否则使用半块真实图像；未实现 tmux 透传、Sixel。显式设置 `cover_protocol = "kitty"` 或 `KGM_FORCE_KITTY=1` 可强制。
 - **封面**：Mock 封面 512×512 PNG，仅 Song / Artist 封面；Playlist 封面为持久化的色块 + Emoji（不读取图片文件）。Kitty 图片在弹层打开时被移除，关闭后下一帧重发（不是 alpha 融合淡入）。
 - **逐字高亮**对带逐字/KRC 词时间的行生效；普通 LRC 行仍整行高亮。KRC 的 `[language:...]` 翻译变体已支持；音译变体目前与翻译一样写入译文槽位，尚未单独显示；LRC 译文合并按最近时间戳 ≤200ms，非独立双轨滚动。
 - **歌词偏移**方向：正值延后、负值提前；`[offset:]` 标签按 LRC 惯例正值提前，两者独立叠加。歌词与封面缓存仅保存在内存中（不做磁盘缓存）。

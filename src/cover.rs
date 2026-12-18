@@ -50,18 +50,22 @@ pub fn env_claims_truecolor() -> bool {
 
 /// Resolve the configured preference against runtime capabilities.
 ///
-/// `Auto` always uses Unicode half-block covers: 24-bit ANSI colors work in
-/// virtually every modern terminal (and degrade gracefully in 256-color ones),
-/// whereas Kitty graphics / `COLORTERM` probing proved unreliable (a terminal
-/// advertising Kitty env vars without rendering the escapes left the cover box
-/// blank, and terminals without `COLORTERM=truecolor` fell back to a flat color
-/// tile). Kitty pixel graphics remain available via `cover_protocol = "kitty"`
-/// or `KGM_FORCE_KITTY=1`.
-pub fn effective_protocol(pref: CoverProtocol, _kitty_env: bool, _truecolor: bool) -> EffectiveCover {
+/// `Auto` uses Kitty pixel graphics when the terminal is detected as Kitty
+/// (verified working in real kitty 0.51); otherwise it renders the cover with
+/// Unicode half-blocks (24-bit ANSI colours work in virtually every terminal,
+/// without relying on `COLORTERM` detection). Explicit modes are honored;
+/// `KGM_FORCE_KITTY=1` also forces Kitty for `auto`.
+pub fn effective_protocol(pref: CoverProtocol, kitty_env: bool, _truecolor: bool) -> EffectiveCover {
     let force_kitty = std::env::var("KGM_FORCE_KITTY").ok().as_deref() == Some("1");
     match pref {
-        CoverProtocol::Auto if force_kitty => EffectiveCover::Kitty,
-        CoverProtocol::Auto | CoverProtocol::Halfblock => EffectiveCover::Halfblock,
+        CoverProtocol::Auto => {
+            if kitty_env || force_kitty {
+                EffectiveCover::Kitty
+            } else {
+                EffectiveCover::Halfblock
+            }
+        }
+        CoverProtocol::Halfblock => EffectiveCover::Halfblock,
         CoverProtocol::Kitty => EffectiveCover::Kitty,
         CoverProtocol::Tile => EffectiveCover::Tile,
         CoverProtocol::Ascii => EffectiveCover::Ascii,
@@ -296,14 +300,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_always_uses_halfblock_and_explicit_modes_are_honored() {
-        // Auto must render an actual image everywhere, regardless of env hints.
-        assert_eq!(effective_protocol(CoverProtocol::Auto, true, false), EffectiveCover::Halfblock);
+    fn auto_uses_kitty_when_detected_else_halfblock() {
+        // Auto: Kitty pixel graphics when kitty env is present, otherwise a real
+        // half-block image (never a flat tile and never blank).
+        assert_eq!(effective_protocol(CoverProtocol::Auto, true, false), EffectiveCover::Kitty);
+        assert_eq!(effective_protocol(CoverProtocol::Auto, true, true), EffectiveCover::Kitty);
         assert_eq!(effective_protocol(CoverProtocol::Auto, false, true), EffectiveCover::Halfblock);
         assert_eq!(effective_protocol(CoverProtocol::Auto, false, false), EffectiveCover::Halfblock);
-        // Explicit half-block likewise never silently degrades to a flat tile.
+        // Explicit half-block never silently degrades to a flat tile.
         assert_eq!(effective_protocol(CoverProtocol::Halfblock, false, false), EffectiveCover::Halfblock);
-        // Kitty pixel graphics stay opt-in.
+        // Kitty pixel graphics are honored explicitly too.
         assert_eq!(effective_protocol(CoverProtocol::Kitty, true, true), EffectiveCover::Kitty);
         assert_eq!(effective_protocol(CoverProtocol::Kitty, false, false), EffectiveCover::Kitty);
         assert_eq!(effective_protocol(CoverProtocol::Tile, true, true), EffectiveCover::Tile);

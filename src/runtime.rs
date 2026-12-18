@@ -17,6 +17,12 @@ use crate::audio::mock::MockAudioBackend;
 use crate::audio::mpv::MpvBackend;
 use crate::audio::{spawn_audio_backend, AudioBackend, AudioEvent, AudioHandle};
 use crate::config::{AudioBackendKind, Config, Paths, ProviderKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunExit {
+    Quit,
+    Restart,
+}
 use crate::cover::KittyCompositor;
 use crate::providers::kugou::{KugouProvider, KugouSession};
 use crate::providers::mock::MockProvider;
@@ -32,7 +38,7 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub fn run(cfg: Config, paths: Paths) -> Result<(), String> {
+pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
     std::fs::create_dir_all(&paths.data_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
 
     let store = Arc::new(SqliteStorage::open(&paths.db_file())?);
@@ -62,24 +68,40 @@ pub fn run(cfg: Config, paths: Paths) -> Result<(), String> {
                 "Mock 模拟".into(),
                 None,
             ),
-            AudioBackendKind::Mpv => match MpvBackend::new() {
-                Ok(b) => (Box::new(b), ResolvedAudio::Mpv, "mpv".into(), None),
-                Err(e) => (
-                    Box::new(MockAudioBackend::new()),
-                    ResolvedAudio::Mock,
-                    "Mock 模拟".into(),
-                    Some(format!("mpv 初始化失败（{e}），已切换为 Mock 模拟播放（无声）")),
-                ),
-            },
-            AudioBackendKind::Auto => match MpvBackend::new() {
-                Ok(b) => (Box::new(b), ResolvedAudio::Mpv, "mpv".into(), None),
-                Err(_) => (
-                    Box::new(MockAudioBackend::new()),
-                    ResolvedAudio::Mock,
-                    "Mock 模拟".into(),
-                    Some("未找到可用的 mpv，已切换为 Mock 模拟播放（无声演示）".into()),
-                ),
-            },
+            AudioBackendKind::Mpv => {
+                let mpv = MpvBackend::new_with_options(
+                    &cfg.audio.mpv_bin_path(),
+                    &cfg.audio.mpv_ao_value(),
+                    &cfg.audio.mpv_extra_args_value(),
+                    &cfg.audio.ffmpeg_bin_path(),
+                );
+                match mpv {
+                    Ok(b) => (Box::new(b), ResolvedAudio::Mpv, "mpv".into(), None),
+                    Err(e) => (
+                        Box::new(MockAudioBackend::new()),
+                        ResolvedAudio::Mock,
+                        "Mock 模拟".into(),
+                        Some(format!("mpv 初始化失败（{e}），已切换为 Mock 模拟播放（无声）")),
+                    ),
+                }
+            }
+            AudioBackendKind::Auto => {
+                let mpv = MpvBackend::new_with_options(
+                    &cfg.audio.mpv_bin_path(),
+                    &cfg.audio.mpv_ao_value(),
+                    &cfg.audio.mpv_extra_args_value(),
+                    &cfg.audio.ffmpeg_bin_path(),
+                );
+                match mpv {
+                    Ok(b) => (Box::new(b), ResolvedAudio::Mpv, "mpv".into(), None),
+                    Err(_) => (
+                        Box::new(MockAudioBackend::new()),
+                        ResolvedAudio::Mock,
+                        "Mock 模拟".into(),
+                        Some("未找到可用的 mpv，已切换为 Mock 模拟播放（无声演示）".into()),
+                    ),
+                }
+            }
         };
     let tx_for_audio: Sender<Msg> = tx.clone();
     let audio: AudioHandle = spawn_audio_backend(backend, move |ev: AudioEvent| {
@@ -99,22 +121,13 @@ pub fn run(cfg: Config, paths: Paths) -> Result<(), String> {
     let mut terminal = Terminal::new(backend_term).map_err(|e| format!("创建终端失败: {e}"))?;
 
     // Spectrum capability: Mock synthesises bands; mpv uses an ffmpeg PCM tap.
-    let ffmpeg_available = match std::env::var("KGM_FFMPEG_BIN") {
-        Ok(bin) if !bin.is_empty() => std::process::Command::new(bin)
-            .arg("-version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false),
-        _ => std::process::Command::new("ffmpeg")
-            .arg("-version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false),
-    };
+    let ffmpeg_available = std::process::Command::new(cfg.audio.ffmpeg_bin_path())
+        .arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
     let viz_supported = kind == ResolvedAudio::Mock || (kind == ResolvedAudio::Mpv && ffmpeg_available);
 
     let mut app = App::new(
@@ -154,7 +167,7 @@ pub fn run(cfg: Config, paths: Paths) -> Result<(), String> {
                 app.update(Msg::Tick);
                 last_tick = Instant::now();
             }
-            if app.quit {
+            if app.quit || app.restart_requested {
                 break;
             }
             if app.dirty || got {
@@ -194,5 +207,6 @@ pub fn run(cfg: Config, paths: Paths) -> Result<(), String> {
     std::thread::sleep(Duration::from_millis(40));
 
     drop(terminal);
-    result
+    result?;
+    Ok(if app.restart_requested { RunExit::Restart } else { RunExit::Quit })
 }

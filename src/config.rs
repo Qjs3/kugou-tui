@@ -55,7 +55,7 @@ pub enum CoverProtocol {
 impl CoverProtocol {
     pub fn label(self) -> &'static str {
         match self {
-            CoverProtocol::Auto => "自动（Kitty 优先）",
+            CoverProtocol::Auto => "自动（Kitty 优先，否则半块）",
             CoverProtocol::Kitty => "Kitty graphics",
             CoverProtocol::Halfblock => "Unicode 半块",
             CoverProtocol::Tile => "首字母色块",
@@ -92,6 +92,13 @@ impl AudioBackendKind {
             AudioBackendKind::Mock => "Mock（模拟）",
         }
     }
+    pub fn next(self) -> Self {
+        match self {
+            AudioBackendKind::Auto => AudioBackendKind::Mpv,
+            AudioBackendKind::Mpv => AudioBackendKind::Mock,
+            AudioBackendKind::Mock => AudioBackendKind::Auto,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -101,6 +108,21 @@ pub enum ProviderKind {
     Mock,
     #[serde(alias = "kugou")]
     Kugou,
+}
+
+impl ProviderKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProviderKind::Mock => "Mock（离线演示）",
+            ProviderKind::Kugou => "酷狗在线（真实登录/搜索/云端）",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            ProviderKind::Mock => ProviderKind::Kugou,
+            ProviderKind::Kugou => ProviderKind::Mock,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,12 +202,60 @@ impl Default for VisualizerConfig {
 #[serde(default)]
 pub struct AudioConfig {
     pub backend: AudioBackendKind,
+    /// Optional tool overrides (empty = environment variable / default PATH).
+    pub mpv_bin: String,
+    pub mpv_ao: String,
+    pub mpv_extra_args: String,
+    pub ffmpeg_bin: String,
 }
 
 impl Default for AudioConfig {
     fn default() -> Self {
-        Self { backend: AudioBackendKind::Auto }
+        Self {
+            backend: AudioBackendKind::Auto,
+            mpv_bin: String::new(),
+            mpv_ao: String::new(),
+            mpv_extra_args: String::new(),
+            ffmpeg_bin: String::new(),
+        }
     }
+}
+
+impl AudioConfig {
+    fn resolved(value: &str, env_key: &str, fallback: &str) -> String {
+        let v = value.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+        if let Ok(env_v) = std::env::var(env_key) {
+            let e = env_v.trim();
+            if !e.is_empty() {
+                return e.to_string();
+            }
+        }
+        fallback.to_string()
+    }
+    pub fn mpv_bin_path(&self) -> String {
+        Self::resolved(&self.mpv_bin, "KGM_MPV_BIN", "mpv")
+    }
+    pub fn mpv_ao_value(&self) -> String {
+        Self::resolved(&self.mpv_ao, "KGM_MPV_AO", "")
+    }
+    pub fn mpv_extra_args_value(&self) -> String {
+        Self::resolved(&self.mpv_extra_args, "KGM_MPV_EXTRA_ARGS", "")
+    }
+    pub fn ffmpeg_bin_path(&self) -> String {
+        Self::resolved(&self.ffmpeg_bin, "KGM_FFMPEG_BIN", "ffmpeg")
+    }
+}
+
+/// Optional custom HTTP sync endpoint (Mock mode / explicit override). In
+/// online mode the Kugou account cloud is used unless `url` is non-empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SyncConfig {
+    pub url: String,
+    pub token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -212,6 +282,7 @@ pub struct Config {
     pub visualizer: VisualizerConfig,
     pub audio: AudioConfig,
     pub provider: ProviderConfig,
+    pub sync: SyncConfig,
 }
 
 impl Default for Config {
@@ -224,6 +295,7 @@ impl Default for Config {
             visualizer: VisualizerConfig::default(),
             audio: AudioConfig::default(),
             provider: ProviderConfig::default(),
+            sync: SyncConfig::default(),
         }
     }
 }

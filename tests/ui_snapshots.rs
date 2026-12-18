@@ -212,7 +212,7 @@ fn every_page_renders_at_80x24_and_wide() {
         (Route::Favorites, &["还没有喜欢的歌曲"]),
         (Route::Downloads, &["下载管理", "下载当前目标歌曲"]),
         (Route::Queue, &["播放队列是空的"]),
-        (Route::Settings, &["封面协议", "双语歌词（翻译）", "自动领取每日 VIP"]),
+        (Route::Settings, &["外观与封面", "封面协议", "播放模式", "歌词与可视化"]),
         (Route::Account, &["每日 VIP", "立即领取每日 VIP", "登录演示账号"]),
         (Route::Community, &["社区 · 评论与分享", "当前没有正在播放的歌曲"]),
         (Route::Browse, &["分类浏览", "标签筛选：全部", "排序方式：默认", "歌曲（12）"]),
@@ -1978,4 +1978,48 @@ fn quality_switch_reloads_same_track_at_same_position_without_duplicate_recent()
     h.pump(400);
     assert_eq!(h.app.player.state, PlayerState::Paused, "paused track must stay paused after quality reload");
     assert!(h.app.player.position_ms >= 4_900 && h.app.player.position_ms < 6_000, "position after reload: {}", h.app.player.position_ms);
+}
+
+#[test]
+fn settings_text_input_and_restart_settings_work() {
+    let mut h = Harness::new(false);
+    h.key(KeyCode::Char('8'));
+    // Open the text input for the custom sync URL and type a value.
+    h.app.activate_setting("sync_url");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingInput(_))));
+    let s = plain_lines(&h.render(100, 30));
+    assert!(s.contains("自定义同步地址"), "input modal title missing:\n{s}");
+    for ch in "https://example.com/sync".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    let _ = h.render(100, 30);
+    h.key(KeyCode::Enter);
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.cfg.sync.url, "https://example.com/sync");
+    // Token input is masked and persists directly without restart.
+    h.app.open_setting_input("sync_token", "同步令牌", "hint", "secret-token", true);
+    let s = plain_lines(&h.render(100, 30));
+    assert!(s.contains("同步令牌"));
+    assert!(!s.contains("secret-token"), "token must be masked in UI:\n{s}");
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.cfg.sync.token, "secret-token");
+    assert!(!h.app.restart_requested);
+
+    // Switching the provider/audio backend persists config and requests restart.
+    let before = h.app.cfg.provider.kind;
+    h.app.activate_setting("provider_kind");
+    assert_eq!(h.app.cfg.provider.kind, before.next());
+    assert!(h.app.restart_requested);
+    assert!(h.app.paths.config_file.exists());
+    let saved = Config::load_or_default(&h.app.paths.config_file).unwrap();
+    assert_eq!(saved.provider.kind, before.next());
+
+    // Editing mpv path via input also triggers restart and updates config.
+    h.app.restart_requested = false;
+    h.app.open_setting_input("audio_mpv_bin", "mpv", "hint", "/usr/bin/mpv", false);
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.cfg.audio.mpv_bin, "/usr/bin/mpv");
+    assert!(h.app.restart_requested);
+    let saved = Config::load_or_default(&h.app.paths.config_file).unwrap();
+    assert_eq!(saved.audio.mpv_bin, "/usr/bin/mpv");
 }

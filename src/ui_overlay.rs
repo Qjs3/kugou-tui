@@ -40,6 +40,7 @@ pub fn render_overlay(frame: &mut Frame, app: &mut App, area: Rect) {
         Overlay::Login(state) => render_login(frame, app, area, state),
         Overlay::CommentEditor(state) => render_comment_editor(frame, app, area, state),
         Overlay::Share(state) => render_share(frame, app, area, state),
+        Overlay::SettingInput(state) => render_setting_input(frame, app, area, state),
     }
 }
 
@@ -999,6 +1000,51 @@ fn render_comment_editor(frame: &mut Frame, app: &mut App, area: Rect, st: Comme
     b.click(" 发表 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("comment_submit".into()));
     b.plain("  ", panel_style());
     b.click(" 取消 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("comment_cancel".into()));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
+}
+
+fn render_setting_input(frame: &mut Frame, app: &mut App, area: Rect, st: SettingInputState) {
+    let inner = modal(frame, area, 72, 10, &st.title, &app.theme);
+    if inner.height < 7 {
+        return;
+    }
+    let w = inner.width as usize;
+    let theme = app.theme;
+    for (i, part) in wrap_display(&st.hint, w).into_iter().take(2).enumerate() {
+        frame.render_widget(
+            Paragraph::new(Line::styled(part, Style::default().fg(C_MUTED).bg(C_PANEL))),
+            Rect::new(inner.x, inner.y + i as u16, inner.width, 1),
+        );
+    }
+    let field_y = inner.y + 3;
+    let field_rect = Rect::new(inner.x, field_y, inner.width, 1);
+    let hovered = app.pointer_in(field_rect);
+    let style = if hovered {
+        Style::default().fg(C_TEXT).bg(C_HOVER).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+    };
+    let shown = if st.secret {
+        let masked = "•".repeat(st.value.chars().count());
+        input_line_text(&masked, st.cursor, true, true)
+    } else if st.value.is_empty() {
+        "▏".to_string()
+    } else {
+        input_line_text(&st.value, st.cursor, true, false)
+    };
+    frame.render_widget(Paragraph::new(Line::styled(pad_right(&format!(" {shown}"), w), style)), field_rect);
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            truncate_display("输入配置值 · Ctrl+U 清空 · Enter 保存并应用 · Esc 取消", w),
+            Style::default().fg(C_DIM).bg(C_PANEL),
+        )),
+        Rect::new(inner.x, field_y + 2, inner.width, 1),
+    );
+    let btn_y = inner.y + inner.height - 2;
+    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+    b.click(" 保存并应用 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("setting_input_submit".into()));
+    b.plain("  ", panel_style());
+    b.click(" 取消 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("setting_input_cancel".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 

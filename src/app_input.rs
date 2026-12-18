@@ -1240,6 +1240,32 @@ impl App {
                 }
                 _ => {}
             },
+            Overlay::SettingInput(mut st) => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.overlay = None;
+                        return;
+                    }
+                    KeyCode::Enter => {
+                        self.overlay = Some(Overlay::SettingInput(st));
+                        self.submit_setting_input();
+                        return;
+                    }
+                    _ => {}
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U')) {
+                    st.value.clear();
+                    st.cursor = 0;
+                } else {
+                    let mut v = st.value.clone();
+                    let mut c = st.cursor;
+                    if apply_text_key(key, &mut v, &mut c) {
+                        st.value = v;
+                        st.cursor = c;
+                    }
+                }
+                self.overlay = Some(Overlay::SettingInput(st));
+            }
             Overlay::Login(mut st) => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 match st.stage {
@@ -1868,6 +1894,8 @@ impl App {
             }
             (Overlay::Login(_), "login_logout") => self.logout_auth(),
             (Overlay::Login(_), "login_close") => self.overlay = None,
+            (Overlay::SettingInput(_), "setting_input_submit") => self.submit_setting_input(),
+            (Overlay::SettingInput(_), "setting_input_cancel") => self.overlay = None,
             (Overlay::CommentEditor(_), "comment_submit") => self.submit_comment(),
             (Overlay::CommentEditor(_), "comment_cancel") => self.overlay = None,
             (Overlay::Share(_), "share_copy") => self.copy_share_to_clipboard(),

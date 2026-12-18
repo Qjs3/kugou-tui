@@ -249,6 +249,7 @@ pub enum Overlay {
     Login(LoginState),
     CommentEditor(CommentEditorState),
     Share(ShareState),
+    SettingInput(SettingInputState),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +332,17 @@ impl LoginState {
             qr_kind: QrKind::Kugou,
         }
     }
+}
+
+/// Text input overlay for editing a configuration value from the TUI.
+#[derive(Debug, Clone)]
+pub struct SettingInputState {
+    pub key: String,
+    pub title: String,
+    pub hint: String,
+    pub value: String,
+    pub cursor: usize,
+    pub secret: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -632,6 +644,7 @@ pub struct App {
 
     // lifecycle
     pub quit: bool,
+    pub restart_requested: bool,
     pub dirty: bool,
     pub tick_count: u64,
     pub last_persist: Instant,
@@ -840,6 +853,7 @@ impl App {
             kugou_session_error,
             last_vip_check: Instant::now(),
             quit: false,
+            restart_requested: false,
             dirty: true,
             tick_count: 0,
             last_persist: Instant::now(),
@@ -2435,11 +2449,95 @@ impl App {
         }
     }
 
+    /// Resolve custom HTTP sync endpoint/token from TUI config first, falling
+    /// back to the historical KGM_SYNC_URL / KGM_SYNC_TOKEN environment vars.
+    pub fn configured_sync_url(&self) -> String {
+        let c = self.cfg.sync.url.trim();
+        if !c.is_empty() {
+            return c.to_string();
+        }
+        std::env::var("KGM_SYNC_URL").unwrap_or_default().trim().to_string()
+    }
+
+    pub fn configured_sync_token(&self) -> String {
+        let c = self.cfg.sync.token.trim();
+        if !c.is_empty() {
+            return c.to_string();
+        }
+        std::env::var("KGM_SYNC_TOKEN").unwrap_or_default().trim().to_string()
+    }
+
+    /// Open the generic text input overlay for a configuration key.
+    pub fn open_setting_input(&mut self, key: &str, title: &str, hint: &str, value: &str, secret: bool) {
+        self.overlay = Some(Overlay::SettingInput(SettingInputState {
+            key: key.to_string(),
+            title: title.to_string(),
+            hint: hint.to_string(),
+            value: value.to_string(),
+            cursor: value.chars().count(),
+            secret,
+        }));
+    }
+
+    /// Save the value entered in the setting input overlay. Fields that need a
+    /// fresh provider/audio backend automatically trigger an in-process restart.
+    pub fn submit_setting_input(&mut self) {
+        let Some(Overlay::SettingInput(st)) = self.overlay.clone() else { return };
+        let val = st.value.trim().to_string();
+        self.overlay = None;
+        let mut restart = false;
+        let mut msg = String::new();
+        match st.key.as_str() {
+            "provider_session_file" => {
+                self.cfg.provider.kugou_session_file = if val.is_empty() { None } else { Some(val.clone()) };
+                msg = if val.is_empty() { "酷狗会话文件：使用默认路径".into() } else { format!("酷狗会话文件：{val}") };
+                restart = true;
+            }
+            "audio_mpv_bin" => {
+                self.cfg.audio.mpv_bin = val.clone();
+                msg = format!("mpv 路径：{}", if val.is_empty() { "自动（环境变量 / PATH）" } else { &val });
+                restart = true;
+            }
+            "audio_mpv_ao" => {
+                self.cfg.audio.mpv_ao = val.clone();
+                msg = format!("mpv 音频输出（--ao）：{}", if val.is_empty() { "默认" } else { &val });
+                restart = true;
+            }
+            "audio_mpv_extra_args" => {
+                self.cfg.audio.mpv_extra_args = val.clone();
+                msg = format!("mpv 额外参数：{}", if val.is_empty() { "无" } else { &val });
+                restart = true;
+            }
+            "audio_ffmpeg_bin" => {
+                self.cfg.audio.ffmpeg_bin = val.clone();
+                msg = format!("ffmpeg 路径：{}", if val.is_empty() { "自动（环境变量 / PATH）" } else { &val });
+                restart = true;
+            }
+            "sync_url" => {
+                self.cfg.sync.url = val.clone();
+                msg = format!("自定义同步地址：{}", if val.is_empty() { "未设置（在线模式用酷狗云端；Mock 用本地目录）" } else { &val });
+            }
+            "sync_token" => {
+                self.cfg.sync.token = val.clone();
+                msg = if val.is_empty() { "同步令牌：已清空".into() } else { "同步令牌：已保存".into() };
+            }
+            _ => {}
+        }
+        self.save_config();
+        if restart {
+            self.persist_player();
+            self.toast(format!("{msg} · 正在应用配置…"), false);
+            self.restart_requested = true;
+        } else if !msg.is_empty() {
+            self.toast(msg, false);
+        }
+    }
+
     /// Bidirectional sync. Uses the HTTP endpoint in `KGM_SYNC_URL` (optional
     /// `KGM_SYNC_TOKEN` bearer token) when configured, otherwise the shared
     /// folder `<data_dir>/sync/kgm_sync.json`.
     pub fn sync_now(&mut self) {
-        let remote_url = std::env::var("KGM_SYNC_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let remote_url = Some(self.configured_sync_url()).filter(|s| !s.is_empty());
         // Online mode: use the real Kugou account cloud for playlists + liked
         // songs (instead of the local shared folder). An explicit KGM_SYNC_URL
         // still takes precedence for users who configured a custom endpoint.
@@ -2447,7 +2545,7 @@ impl App {
             self.start_cloud_sync(true);
             return;
         }
-        let token = std::env::var("KGM_SYNC_TOKEN").unwrap_or_default();
+        let token = self.configured_sync_token();
         let sync_dir = self.paths.data_dir.join("sync");
         let file = sync_dir.join("kgm_sync.json");
         if remote_url.is_none() {
@@ -2747,7 +2845,7 @@ impl App {
         // Auto-pull Kugou cloud playlists + liked songs once after startup/login.
         if self.cfg.provider.kind == ProviderKind::Kugou && !self.cloud_auto_sync_done {
             self.cloud_auto_sync_done = true;
-            let custom_remote = std::env::var("KGM_SYNC_URL").ok().map(|s| !s.trim().is_empty()).unwrap_or(false);
+            let custom_remote = !self.configured_sync_url().is_empty();
             if !custom_remote && self.current_cloud_session().is_some() {
                 self.start_cloud_sync(false);
             }

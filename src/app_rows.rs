@@ -535,7 +535,39 @@ impl App {
 
     pub fn settings_rows(&self) -> Vec<PageRow> {
         let mut rows = Vec::new();
-        rows.push(PageRow::header("交互与导航"));
+        let text_or = |v: &str, fallback: &str| -> String {
+            let t = v.trim();
+            if t.is_empty() { fallback.to_string() } else { t.to_string() }
+        };
+
+        rows.push(PageRow::header("外观与封面"));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("cover_protocol".into()),
+            "封面协议",
+            format!(
+                "自动：检测到 Kitty 时用 Kitty 像素图，否则 Unicode 半块真实图像（当前环境 Kitty {}）· 当前生效：{}",
+                if self.kitty_env { "可用" } else { "不可用" },
+                self.cover_protocol.label()
+            ),
+            self.cfg.ui.cover_protocol.label().to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("theme".into()),
+            "主题模式",
+            format!(
+                "跟随封面（WCAG 对比度校验 + Material 取色）/ midnight 固定 · 当前：{}",
+                self.theme.name
+            ),
+            if self.cfg.ui.follow_cover_theme { "跟随封面" } else { "midnight" }.to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("sidebar_collapsed".into()),
+            "侧边栏默认折叠",
+            "启动时把左侧栏折叠为 4 列图标轨（运行中 Ctrl+B 可随时切换）",
+            if self.cfg.ui.sidebar_collapsed { "折叠" } else { "展开" }.to_string(),
+        ));
+
+        rows.push(PageRow::header("导航与交互"));
         rows.push(PageRow::selectable(
             RowKind::Setting("nav_mode".into()),
             "导航键模式",
@@ -548,23 +580,46 @@ impl App {
             "指针移到按钮 / 页签 / 列表行 / 歌词行时高亮，离开恢复",
             if self.cfg.ui.mouse_hover { "开" } else { "关" }.to_string(),
         ));
-        rows.push(PageRow::header("外观与封面"));
+
+        rows.push(PageRow::header("播放与音质"));
         rows.push(PageRow::selectable(
-            RowKind::Setting("cover_protocol".into()),
-            "封面协议",
-            format!("当前生效：{}（Kitty 自动探测为{}）", self.cover_protocol.label(), if self.kitty_env { "可用" } else { "不可用" }),
-            self.cfg.ui.cover_protocol.label().to_string(),
+            RowKind::Setting("play_mode".into()),
+            "播放模式",
+            "顺序播放 / 单曲循环 / 列表循环 / 随机播放；也可在播放条点击循环图标",
+            self.player.mode.label().to_string(),
         ));
         rows.push(PageRow::selectable(
-            RowKind::Setting("theme".into()),
-            "主题",
-            format!(
-                "midnight 固定 / 跟随封面 Material 取色（主色量化 + WCAG 对比度校验）· 当前：{}",
-                self.theme.name
-            ),
-            if self.cfg.ui.follow_cover_theme { "跟随封面" } else { "midnight" }.to_string(),
+            RowKind::Setting("volume_minus".into()),
+            "音量 −5%",
+            format!("当前音量 {}%（范围 0–100；也可用 -/= 或方向键调节）", self.player.volume),
+            format!("{}%", self.player.volume),
         ));
-        rows.push(PageRow::header("歌词"));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("volume_plus".into()),
+            "音量 +5%",
+            format!("当前音量 {}%（范围 0–100；静音开关按 M）", self.player.volume),
+            format!("{}%", self.player.volume),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("quality".into()),
+            "音质",
+            "标准 128k / 高品 320k / 无损 FLAC；切换后立即从当前进度重新加载当前歌曲",
+            self.player.quality.label().to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("speed".into()),
+            "倍速播放",
+            "0.75x / 1.0x / 1.25x / 1.5x / 2.0x（Mock 与 mpv 后端均支持）",
+            format!("{:.2}x", self.player.speed),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("resume_on_start".into()),
+            "启动时恢复播放",
+            "启动后恢复上次的播放进度与暂停状态（关闭则重新开始）",
+            if self.cfg.playback.resume_on_start { "开" } else { "关" }.to_string(),
+        ));
+
+        rows.push(PageRow::header("歌词与可视化"));
         rows.push(PageRow::selectable(
             RowKind::Setting("translation".into()),
             "双语歌词（翻译）",
@@ -583,7 +638,6 @@ impl App {
             "让歌词更晚出现（歌词整体偏快可调）",
             format!("{} ms", self.cfg.lyrics.offset_ms),
         ));
-        rows.push(PageRow::header("播放与可视化"));
         rows.push(PageRow::selectable(
             RowKind::Setting("viz".into()),
             "音频可视化",
@@ -609,18 +663,87 @@ impl App {
             "可选 10 / 15 / 20 / 30 fps；实际取帧由音频线程节流",
             format!("{} fps", self.cfg.visualizer.fps),
         ));
+
+        let real = self.cfg.provider.kind == ProviderKind::Kugou;
+        rows.push(PageRow::header("曲库与在线账号"));
         rows.push(PageRow::selectable(
-            RowKind::Setting("quality".into()),
-            "音质（P1 接口已预留）",
-            "标准 / 高品 / 无损；切换后将在下次解析音源时生效",
-            self.player.quality.label().to_string(),
+            RowKind::Setting("provider_kind".into()),
+            "曲库 / 账号模式",
+            "Mock：离线演示曲库；酷狗在线：真实扫码登录、搜索播放、云端歌单与「我喜欢」同步（切换后自动重启应用）",
+            self.cfg.provider.kind.label().to_string(),
         ));
         rows.push(PageRow::selectable(
-            RowKind::Setting("speed".into()),
-            "倍速播放",
-            "0.75x / 1.0x / 1.25x / 1.5x / 2.0x（Mock 与 mpv 后端均支持）",
-            format!("{:.2}x", self.player.speed),
+            RowKind::Setting("provider_session_file".into()),
+            "酷狗会话文件（JSON）",
+            "留空使用默认 <data_dir>/kugou_session.json（也支持 KUGOU_SESSION_FILE 环境变量）；修改后自动重启",
+            text_or(self.cfg.provider.kugou_session_file.as_deref().unwrap_or(""), "默认"),
         ));
+
+        let custom_url = self.configured_sync_url();
+        let token_set = !self.configured_sync_token().is_empty();
+        rows.push(PageRow::header("云同步"));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("sync_url".into()),
+            "自定义同步地址（URL）",
+            "留空：在线模式使用酷狗账号云端（「我喜欢」+ 歌单），Mock 模式使用本地共享目录；填写 http(s) URL 则改用远程快照接口",
+            if custom_url.is_empty() { "未设置".to_string() } else { custom_url.clone() },
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("sync_token".into()),
+            "同步令牌（Bearer Token）",
+            "自定义 HTTP 同步接口的 Authorization: Bearer 令牌（可选；保存后立即生效）",
+            if token_set { "已设置".to_string() } else { "未设置".to_string() },
+        ));
+        let sync_desc = if !custom_url.is_empty() {
+            format!("自定义 HTTP 端点：{custom_url}")
+        } else if real {
+            if self.vip_identity().is_some() {
+                "与酷狗账号云端双向同步「我喜欢」和自建歌单".to_string()
+            } else {
+                "未登录酷狗：先按 0 扫码登录，再同步云端歌单与喜欢的音乐".to_string()
+            }
+        } else {
+            format!("Mock 模式：与本地共享目录 {} 双向合并（无酷狗账号）", self.paths.data_dir.join("sync").join("kgm_sync.json").display())
+        };
+        rows.push(PageRow::selectable(
+            RowKind::Setting("cloud_sync_now".into()),
+            if self.cloud_syncing { "立即同步（正在同步…）" } else { "立即同步" },
+            sync_desc,
+            if self.cloud_syncing { "同步中…".to_string() } else { "Enter".to_string() },
+        ));
+
+        rows.push(PageRow::header("音频输出与高级选项"));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("audio_backend".into()),
+            "音频后端",
+            "自动（优先 mpv，找不到回退无声 Mock）/ 强制 mpv / 强制 Mock（模拟时钟与频谱）；切换后自动重启音频后端",
+            self.cfg.audio.backend.label().to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("audio_mpv_bin".into()),
+            "mpv 可执行文件路径",
+            "留空自动使用 KGM_MPV_BIN 或 PATH 中的 mpv；修改后自动重启",
+            text_or(&self.cfg.audio.mpv_bin, &format!("自动（{}）", self.cfg.audio.mpv_bin_path())),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("audio_mpv_ao".into()),
+            "mpv 音频输出（--ao）",
+            "例如 null / pipewire / pulse / alsa；留空使用 mpv 默认输出（也可用 KGM_MPV_AO）",
+            text_or(&self.cfg.audio.mpv_ao, "默认"),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("audio_mpv_extra_args".into()),
+            "mpv 额外参数",
+            "追加到 mpv 命令行的额外参数（空格分隔，如 --volume=80）；修改后自动重启",
+            text_or(&self.cfg.audio.mpv_extra_args, "无"),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("audio_ffmpeg_bin".into()),
+            "ffmpeg 可执行文件路径",
+            "mpv 真实频谱分析使用的 ffmpeg；留空自动使用 KGM_FFMPEG_BIN 或 PATH 中的 ffmpeg；修改后自动重启",
+            text_or(&self.cfg.audio.ffmpeg_bin, &format!("自动（{}）", self.cfg.audio.ffmpeg_bin_path())),
+        ));
+
         rows.push(PageRow::header("每日 VIP"));
         rows.push(PageRow::selectable(
             RowKind::Setting("vip_auto".into()),
@@ -640,6 +763,7 @@ impl App {
             self.vip_identity_label(),
             "→".to_string(),
         ));
+
         rows.push(PageRow::header("数据与帮助"));
         rows.push(PageRow::selectable(
             RowKind::Setting("help".into()),
@@ -649,7 +773,7 @@ impl App {
         ));
         rows.push(PageRow::selectable(
             RowKind::Setting("data_dir".into()),
-            "数据目录",
+            "数据与配置路径",
             format!("配置：{}", self.paths.config_file.display()),
             self.paths.data_dir.display().to_string(),
         ));
@@ -771,7 +895,8 @@ impl App {
             .and_then(|t| chrono::Local.timestamp_opt(t, 0).single())
             .map(|d| d.format("%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "尚未同步".into());
-        let custom_remote = std::env::var("KGM_SYNC_URL").ok().map(|s| !s.trim().is_empty()).unwrap_or(false);
+        let custom_url = self.configured_sync_url();
+        let custom_remote = !custom_url.is_empty();
         let cloud = real && !custom_remote;
         let sync_title = if cloud {
             if self.cloud_syncing { "☁ 酷狗云端同步（正在同步…）" } else { "☁ 酷狗云端同步（我喜欢 + 歌单）" }
@@ -792,7 +917,7 @@ impl App {
             }
         } else {
             let target = if custom_remote {
-                std::env::var("KGM_SYNC_URL").unwrap_or_default()
+                custom_url
             } else {
                 self.paths.data_dir.join("sync").join("kgm_sync.json").display().to_string()
             };
@@ -1091,6 +1216,13 @@ impl App {
                 self.save_config();
                 self.toast(format!("封面协议：{}（生效：{}）", self.cfg.ui.cover_protocol.label(), self.cover_protocol.label()), false);
             }
+            "sidebar_collapsed" => {
+                self.sidebar_collapsed = !self.sidebar_collapsed;
+                self.cfg.ui.sidebar_collapsed = self.sidebar_collapsed;
+                self.save_config();
+                self.sidebar_clamp();
+                self.toast(format!("侧边栏默认状态：{}", if self.sidebar_collapsed { "折叠" } else { "展开" }), false);
+            }
             "nav_mode" => self.cycle_nav_mode(),
             "mouse_hover" => {
                 self.cfg.ui.mouse_hover = !self.cfg.ui.mouse_hover;
@@ -1104,6 +1236,25 @@ impl App {
             "theme" => {
                 let on = !self.cfg.ui.follow_cover_theme;
                 self.set_follow_cover_theme(on);
+            }
+            "play_mode" => {
+                let effects = self.player.cycle_mode();
+                self.apply_effects(effects);
+                self.cfg.playback.mode = self.player.mode;
+                self.save_config();
+            }
+            "volume_minus" | "volume_plus" => {
+                let delta = if id == "volume_minus" { -5 } else { 5 };
+                let effects = self.player.adjust_volume(delta);
+                self.apply_effects(effects);
+                self.cfg.playback.volume = self.player.volume;
+                self.save_config();
+                self.toast(format!("音量：{}%", self.player.volume), false);
+            }
+            "resume_on_start" => {
+                self.cfg.playback.resume_on_start = !self.cfg.playback.resume_on_start;
+                self.save_config();
+                self.toast(format!("启动时恢复播放：{}", if self.cfg.playback.resume_on_start { "开" } else { "关" }), false);
             }
             "translation" => self.toggle_translation(),
             "offset_minus" => {
@@ -1141,6 +1292,8 @@ impl App {
                 let pos = self.player.position_ms;
                 let effects = self.player.cycle_quality();
                 self.apply_effects(effects);
+                self.cfg.playback.quality = self.player.quality;
+                self.save_config();
                 // Re-resolve the stream at the same position so the new quality
                 // takes effect immediately instead of waiting for the next track.
                 if had_track {
@@ -1160,7 +1313,92 @@ impl App {
                 };
                 let effects = self.player.set_speed(next);
                 self.apply_effects(effects);
+                self.cfg.playback.speed = self.player.speed;
+                self.save_config();
                 self.toast(format!("倍速：{:.2}x", self.player.speed), false);
+            }
+            "provider_kind" => {
+                self.cfg.provider.kind = self.cfg.provider.kind.next();
+                self.save_config();
+                self.toast(format!("曲库模式：{} · 正在重启应用…", self.cfg.provider.kind.label()), false);
+                self.restart_requested = true;
+            }
+            "provider_session_file" => {
+                let cur = self.cfg.provider.kugou_session_file.clone().unwrap_or_default();
+                self.open_setting_input(
+                    "provider_session_file",
+                    "酷狗会话文件（JSON）",
+                    "填写会话 JSON 文件路径；留空使用默认 <data_dir>/kugou_session.json（或 KUGOU_SESSION_FILE）。保存后自动重启应用。",
+                    &cur,
+                    false,
+                );
+            }
+            "sync_url" => {
+                let cur = self.cfg.sync.url.clone();
+                self.open_setting_input(
+                    "sync_url",
+                    "自定义同步地址（URL）",
+                    "留空：在线模式用酷狗账号云端，Mock 模式用本地共享目录。填写 http(s) URL 则作为远程 JSON 快照端点（GET/PUT）。",
+                    &cur,
+                    false,
+                );
+            }
+            "sync_token" => {
+                let cur = self.cfg.sync.token.clone();
+                self.open_setting_input(
+                    "sync_token",
+                    "同步令牌（Bearer Token）",
+                    "自定义 HTTP 同步端点使用的 Authorization: Bearer 令牌（可选）。留空表示不使用令牌。",
+                    &cur,
+                    true,
+                );
+            }
+            "cloud_sync_now" => self.sync_now(),
+            "audio_backend" => {
+                self.cfg.audio.backend = self.cfg.audio.backend.next();
+                self.save_config();
+                self.toast(format!("音频后端：{} · 正在重启应用…", self.cfg.audio.backend.label()), false);
+                self.restart_requested = true;
+            }
+            "audio_mpv_bin" => {
+                let cur = self.cfg.audio.mpv_bin.clone();
+                self.open_setting_input(
+                    "audio_mpv_bin",
+                    "mpv 可执行文件路径",
+                    "留空：使用 KGM_MPV_BIN 或 PATH 中的 mpv。填写绝对路径或命令名；保存后自动重启应用。",
+                    &cur,
+                    false,
+                );
+            }
+            "audio_mpv_ao" => {
+                let cur = self.cfg.audio.mpv_ao.clone();
+                self.open_setting_input(
+                    "audio_mpv_ao",
+                    "mpv 音频输出（--ao）",
+                    "例如 null / pipewire / pulse / alsa；留空使用 mpv 默认输出或 KGM_MPV_AO。保存后自动重启应用。",
+                    &cur,
+                    false,
+                );
+            }
+            "audio_mpv_extra_args" => {
+                let cur = self.cfg.audio.mpv_extra_args.clone();
+                self.open_setting_input(
+                    "audio_mpv_extra_args",
+                    "mpv 额外参数",
+                    "追加到 mpv 命令行的额外参数（空格分隔，例如 --volume=80 --audio-display=no）；保存后自动重启应用。",
+                    &cur,
+                    false,
+                );
+            }
+            "audio_ffmpeg_bin" => {
+                let cur = self.cfg.audio.ffmpeg_bin.clone();
+                self.open_setting_input(
+                    "audio_ffmpeg_bin",
+                    "ffmpeg 可执行文件路径",
+                    "mpv 频谱分析使用的 ffmpeg；留空使用 KGM_FFMPEG_BIN 或 PATH 中的 ffmpeg。保存后自动重启应用。",
+                    &cur,
+                    false,
+                );
             }
             "vip_auto" => self.toggle_vip_auto(),
             "vip_now" => self.start_vip_claim(true),

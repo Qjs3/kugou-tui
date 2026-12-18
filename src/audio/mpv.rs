@@ -28,11 +28,20 @@ pub struct MpvBackend {
     source: Option<String>,
     last_pos_ms: u64,
     tap: Option<FfmpegTap>,
+    ffmpeg_bin: String,
 }
 
 impl MpvBackend {
+    /// Use environment overrides (`KGM_MPV_BIN` / `KGM_MPV_AO` /
+    /// `KGM_MPV_EXTRA_ARGS` / `KGM_FFMPEG_BIN`) or defaults.
     pub fn new() -> Result<Self, String> {
-        let mpv = std::env::var("KGM_MPV_BIN").unwrap_or_else(|_| "mpv".to_string());
+        let cfg = crate::config::AudioConfig::default();
+        Self::new_with_options(&cfg.mpv_bin_path(), &cfg.mpv_ao_value(), &cfg.mpv_extra_args_value(), &cfg.ffmpeg_bin_path())
+    }
+
+    /// Explicit tool configuration (resolved from TUI/config with env fallback).
+    pub fn new_with_options(mpv: &str, ao: &str, extra: &str, ffmpeg_bin: &str) -> Result<Self, String> {
+        let mpv = mpv.to_string();
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let socket_path = std::env::temp_dir().join(format!("kgm-mpv-{}-{}.sock", std::process::id(), stamp));
         let mut cmd = Command::new(&mpv);
@@ -48,15 +57,11 @@ impl MpvBackend {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if let Ok(ao) = std::env::var("KGM_MPV_AO") {
-            if !ao.is_empty() {
-                cmd.arg(format!("--ao={ao}"));
-            }
+        if !ao.trim().is_empty() {
+            cmd.arg(format!("--ao={}", ao.trim()));
         }
-        if let Ok(extra) = std::env::var("KGM_MPV_EXTRA_ARGS") {
-            for a in extra.split_whitespace() {
-                cmd.arg(a);
-            }
+        for a in extra.split_whitespace() {
+            cmd.arg(a);
         }
         let child = cmd.spawn().map_err(|e| format!("无法启动 mpv（{mpv}）: {e}"))?;
 
@@ -93,6 +98,7 @@ impl MpvBackend {
             source: None,
             last_pos_ms: 0,
             tap: None,
+            ffmpeg_bin: ffmpeg_bin.to_string(),
         };
         for prop in [("time-pos", 1), ("duration", 2), ("paused-for-cache", 3)] {
             backend.send(&json!({"command": ["observe_property", prop.1, prop.0]}))?;
@@ -133,7 +139,7 @@ impl MpvBackend {
     fn restart_tap(&mut self, start_ms: u64) {
         self.tap = None; // dropping kills the previous ffmpeg process
         let Some(source) = self.source.clone() else { return };
-        let mut tap = FfmpegTap::spawn(&source, start_ms, self.speed);
+        let mut tap = FfmpegTap::spawn_with_bin(&source, start_ms, self.speed, &self.ffmpeg_bin);
         if self.paused {
             if let Some(t) = tap.as_mut() {
                 t.pause();

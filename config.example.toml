@@ -1,4 +1,6 @@
 # kgm 配置示例（复制到 $XDG_CONFIG_HOME/kugou-tui/config.toml 或 --config 指定）
+# 提示：所有配置都可以直接在 TUI 的「设置」页（按 8）分类修改，改完自动保存；
+#       无需启动参数或手动编辑本文件。本文件仅作为参考/备份。
 # 缺失字段会自动使用默认值；version 用于配置迁移（当前为 2）。
 version = 2
 
@@ -6,8 +8,8 @@ version = 2
 # 侧边栏折叠：宽屏（>=110 列）在 24 列完整导航 / 4 列图标轨间切换；
 # 窄屏（80–109 列）在 4 列图标轨 / 0 列间切换。Ctrl+B 也可切换。
 sidebar_collapsed = false
-# 封面协议：auto（Kitty 优先，否则半块→首字母色块）| kitty | halfblock | tile | ascii | off
-cover_protocol = "auto"     # auto=Unicode 半块真实封面；kitty=Kitty 像素图（需终端支持）
+# 封面协议：auto（检测到 Kitty 时用 Kitty 像素图，否则 Unicode 半块真实图像）| kitty | halfblock | tile | ascii | off
+cover_protocol = "auto"
 # 主题：midnight（固定高对比暗色）| cover（跟随封面，由 follow_cover_theme 控制）
 theme = "midnight"
 # 跟随封面动态取色：量化封面主色 → 亮度拟合 → WCAG AA 对比度校验（≥ 4.5:1）
@@ -47,11 +49,23 @@ fps = 15
 style = "bars"
 
 [audio]
-# auto（优先 mpv，失败回退无声 Mock）| mpv | mock
+# auto（优先 mpv，失败回退无声 Mock）| mpv | mock（切换后应用自动重启音频后端）
 backend = "auto"
+# 可选：覆盖 mpv / ffmpeg 可执行文件与输出参数（留空使用环境变量 / PATH 默认值）
+mpv_bin = ""
+mpv_ao = ""
+mpv_extra_args = ""
+ffmpeg_bin = ""
 
 [provider]
-# mock（离线 Mock 曲库 + Mock 每日 VIP 演示）| kugou（离线 Mock 曲库 + 酷狗真实每日 VIP 接口）
+# mock（离线 Mock 曲库）| kugou（酷狗在线：真实扫码登录、搜索播放、云端歌单与「我喜欢」同步）
+# 注意：在线模式会自动使用酷狗云端同步；Mock 模式无账号，使用本地共享目录
 kind = "mock"
 # 酷狗会话文件路径；留空则使用 $KUGOU_SESSION_FILE 或 <data_dir>/kugou_session.json
 # kugou_session_file = "/home/you/.local/share/kugou-tui/kugou_session.json"
+
+[sync]
+# 可选自定义 HTTP 快照同步端点（GET/PUT JSON）。留空：在线模式用酷狗账号云端，Mock 模式用本地共享目录
+url = ""
+# 自定义 HTTP 端点的 Authorization: Bearer 令牌（可选）
+token = ""

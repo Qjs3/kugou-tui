@@ -132,7 +132,12 @@ impl FfmpegTap {
     /// `None` when ffmpeg is unavailable (the visualizer then degrades cleanly).
     pub fn spawn(source: &str, start_ms: u64, speed: f32) -> Option<Self> {
         let bin = std::env::var("KGM_FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string());
-        let mut cmd = Command::new(&bin);
+        Self::spawn_with_bin(source, start_ms, speed, &bin)
+    }
+
+    /// Like [`Self::spawn`] with an explicit ffmpeg binary path.
+    pub fn spawn_with_bin(source: &str, start_ms: u64, speed: f32, bin: &str) -> Option<Self> {
+        let mut cmd = Command::new(bin);
         cmd.arg("-hide_banner")
             .arg("-loglevel")
             .arg("error")
