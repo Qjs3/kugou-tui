@@ -614,7 +614,117 @@ pub fn parse_krc(text: &str) -> Result<LyricDoc, LyricError> {
             w.end_ms = w.end_ms.min(end).max(w.start_ms + 1);
         }
     }
+    // Merge `[language:<base64 JSON>]` variants (translation / romanization).
+    if let Some(json) = extract_krc_language_json(text) {
+        let mut by_time: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+        let mut by_index: Vec<String> = Vec::new();
+        collect_krc_language(&json, &mut by_time, &mut by_index);
+        if !by_time.is_empty() || !by_index.is_empty() {
+            let mut idx = 0usize;
+            for l in &mut lines {
+                let mut found: Option<String> = None;
+                if !by_time.is_empty() {
+                    // exact timestamp first, then nearest within 100 ms
+                    let mut best: Option<(i64, &String)> = None;
+                    for (t, txt) in &by_time {
+                        let diff = (t - l.start_ms as i64).abs();
+                        if best.map(|(d, _)| diff < d).unwrap_or(true) {
+                            best = Some((diff, txt));
+                        }
+                    }
+                    if let Some((diff, txt)) = best {
+                        if diff <= 100 {
+                            found = Some(txt.clone());
+                        }
+                    }
+                }
+                if found.is_none() {
+                    if let Some(txt) = by_index.get(idx) {
+                        if !txt.is_empty() {
+                            found = Some(txt.clone());
+                        }
+                    }
+                }
+                if let Some(t) = found {
+                    l.translation = Some(t);
+                    has_translation = true;
+                }
+                idx += 1;
+            }
+        }
+    }
     Ok(LyricDoc { lines, instrumental: false, has_translation, warnings: vec![] })
+}
+
+/// Extract and decode a `[language:<base64>]` KRC variant payload (URL-safe base64
+/// tolerated, padding optional). Returns `None` if absent or malformed.
+pub fn extract_krc_language_json(text: &str) -> Option<serde_json::Value> {
+    use base64::Engine;
+    for line in text.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("[language:") else { continue };
+        let Some(b64) = rest.strip_suffix(']') else { continue };
+        let mut norm: String = b64.trim().chars().map(|c| match c { '-' => '+', '_' => '/', other => other }).collect();
+        while norm.len() % 4 != 0 {
+            norm.push('=');
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(norm).ok()?;
+        return serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+    }
+    None
+}
+
+fn collect_krc_language(v: &serde_json::Value, by_time: &mut std::collections::HashMap<i64, String>, by_index: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Array(items) => {
+            for it in items {
+                collect_krc_language(it, by_time, by_index);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let section_type = map.get("type").and_then(|x| x.as_i64()).unwrap_or(1);
+            if let Some(rows) = map.get("lyricContent").and_then(|x| x.as_array()) {
+                for row in rows {
+                    let Some(arr) = row.as_array() else { continue };
+                    if arr.is_empty() {
+                        continue;
+                    }
+                    let time: Option<i64> = if arr.len() > 1 {
+                        arr[0].as_i64().or_else(|| arr[0].as_str().and_then(|s| s.trim().parse().ok()))
+                    } else {
+                        None
+                    };
+                    let text = if time.is_some() && arr.len() > 1 {
+                        arr[1].as_str().map(str::to_string).unwrap_or_default()
+                    } else {
+                        // No timestamp: join the row's string cells. type 0 is
+                        // romanization (concatenate), other types are translations.
+                        let parts: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).filter(|x| !x.is_empty()).collect();
+                        if section_type == 0 { parts.join("") } else { parts.join(" ") }.trim().to_string()
+                    };
+                    if !text.is_empty() {
+                        if let Some(t) = time {
+                            by_time.insert(t, text);
+                        } else {
+                            by_index.push(text);
+                        }
+                    } else if time.is_none() {
+                        // placeholder row keeps index alignment
+                        by_index.push(String::new());
+                    }
+                }
+            }
+            for (k, child) in map {
+                if k == "lyricContent" {
+                    continue;
+                }
+                if child.is_array() || child.is_object() {
+                    collect_krc_language(child, by_time, by_index);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Convenience: decode a base64 KRC payload and parse it.
@@ -658,6 +768,34 @@ mod krc_and_word_tests {
         assert_eq!(doc.lines[1].text, "第二句");
         assert_eq!(doc.lines[1].words[1].start_ms, 4700);
         assert_eq!(doc.lines[1].words[1].end_ms, 5500);
+    }
+
+    #[test]
+    fn krc_language_variants_add_translations() {
+        let lang_json = serde_json::json!([
+            {"type": 0, "lyricContent": [["", "ni hao"]]},
+            {"type": 1, "lyricContent": [[1000, "Hello"], [4000, "Second line"]]}
+        ]);
+        let enc = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&lang_json).unwrap());
+        let plain = format!("[1000,2000]<0,1000,0>你好\n[4000,1500]<0,1500,0>第二句\n[language:{enc}]\n");
+        let doc = parse_krc(&plain).unwrap();
+        assert!(doc.has_translation);
+        assert_eq!(doc.lines[0].translation.as_deref(), Some("Hello"));
+        assert_eq!(doc.lines[1].translation.as_deref(), Some("Second line"));
+        assert_eq!(doc.lines[0].text, "你好");
+        // malformed language payload is ignored without breaking the main lyrics
+        let plain_bad = "[1000,1000]<0,1000,0>好\n[language:!!!notbase64]\n";
+        let doc_bad = parse_krc(plain_bad).unwrap();
+        assert!(!doc_bad.has_translation);
+        assert_eq!(doc_bad.lines.len(), 1);
+        // index-based variants: row without timestamp attaches in line order
+        let idx_json = serde_json::json!([{"type": 1, "lyricContent": [["First"], [""], ["Third"]]}]);
+        let enc2 = base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&idx_json).unwrap());
+        let plain2 = format!("[1000,1000]<0,1000,0>一\n[3000,1000]<0,1000,0>二\n[5000,1000]<0,1000,0>三\n[language:{enc2}]\n");
+        let doc2 = parse_krc(&plain2).unwrap();
+        assert_eq!(doc2.lines[0].translation.as_deref(), Some("First"));
+        assert_eq!(doc2.lines[1].translation, None);
+        assert_eq!(doc2.lines[2].translation.as_deref(), Some("Third"));
     }
 
     #[test]

@@ -26,7 +26,7 @@ KGM_MPV_AO=null cargo run --release -- --audio mpv
 cargo run --release -- --config ./config.example.toml --data-dir /tmp/kgm-data
 cargo run --release -- --print-config
 
-# 5) 自动化测试（123 个测试通过；mpv smoke test 默认 ignored，含 FFmpeg 频谱断言）
+# 5) 自动化测试（125 个测试通过；mpv smoke test 默认 ignored，含 FFmpeg 频谱断言）
 cargo test
 KGM_MPV_AO=null cargo test --test mpv_smoke -- --ignored --nocapture   # 可选：真实 mpv 冒烟
 
@@ -77,7 +77,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 | 断点续播 | 已实现：启动恢复队列 + 当前曲 + 进度（暂停在断点，`resume_on_start` 可关） |
 | 音频缓存 / 预加载 | Mock 音频首次播放物化到 `$XDG_CACHE_HOME/kugou-tui/mock_audio/` 并复用；播放时后台预加载下一首音源；离线下载文件优先播放；封面 / 歌词内存缓存 |
 | 离线下载管理 | 已实现：真实下载 worker（本地复制 + HTTP Range 断点续传）、暂停/继续/取消/重试/删除、SQLite 持久化与重启恢复、离线优先播放、下载页交互与鼠标入口 |
-| 双语歌词 / 歌词偏移 / 逐字高亮 | 已全部实现：逐字与 KRC 时间戳自动逐词着色（已唱=强调色、当前词=反色下划线、未唱=白色）；KRC base64+XOR+zlib 解码与解析（`lyrics::decode_and_parse_krc`） |
+| 双语歌词 / 歌词偏移 / 逐字高亮 | 已全部实现：逐字与 KRC 时间戳自动逐词着色（已唱=强调色、当前词=反色下划线、未唱=白色）；KRC base64+XOR+zlib 解码与解析（`lyrics::decode_and_parse_krc`），并合并 `[language:…]` 翻译/音译变体（时间戳优先、无时间戳按行序，URL-safe base64 兼容） |
 | 音频可视化 | 已实现：Mock 合成频谱；mpv 真实频谱（独立 FFmpeg PCM tap + `rustfft` FFT）；字符柱状 / Braille 点阵（2×4 点/格）/ 彩色色块；`visualizer.fps` 由音频线程统一限帧；无 ffmpeg 时自动降级关闭并提示 |
 | 分类 / 榜单 / 推荐首页 / 新歌 / 专辑 / 歌手页 | 榜单、首页推荐/新专辑/相似推荐、专辑页、歌手页、分类浏览页（标签筛选循环 + 默认/标题/时长/歌手排序）已实现；远端分类/标签服务接口预留 |
 | 加入歌单弹层 | 已实现（搜索、复选、新建并加入、确认、乐观更新） |
@@ -92,11 +92,11 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 - **离线下载与缓存（P1）**：`src/download.rs` 实现真实下载 worker —— Mock/已缓存音源按 16KB 分块复制，HTTP(S) 远程流使用 `Range` 断点续传，进度事件约 20/s 回传，支持暂停/取消（保留 `.part`）、恢复/重试、删除任务与文件；任务持久化在 SQLite `downloads` 表，重启时未完成任务自动标记为「已暂停」可恢复；`Shift+D`（或主界面/播放条目标 + `D`）下载选中/当前歌曲（当前音质），下载页（`6`）顶部动作行「下载当前目标歌曲」提供鼠标路径；**离线优先**：已完成下载的歌曲直接从下载文件加载，不经过 Provider；播放时后台预加载下一首音源的缓存/URL；下载页 `Enter` 播放/恢复/重试、`C` 暂停/继续、`X`/`Delete` 删除。`tests/ui_snapshots.rs` 覆盖完整下载→离线播放（删除 Provider 缓存后仍可播放）→删除，以及暂停/恢复/取消；`src/download.rs` 单测覆盖本地复制、进度单调、断点续传、取消与失败。
 - **账号与登录（P1）**：新增 `src/auth.rs`：`AuthBackend` trait + `MockAuth` 完整离线实现 —— 扫码（终端伪二维码 + `Enter` 模拟已扫码确认，`R` 刷新，酷狗/微信入口）、手机号验证码（`Tab` 到「发送验证码」，演示验证码 `123456`，校验手机号）、邮箱 + 密码（合法邮箱 + ≥4 位密码，昵称取前缀）；`AuthState`/会话持久化到 SQLite `meta`（`auth_state`），登录成功后触发每日 VIP 自动领取，个人资料弹层显示昵称/账号 ID/登录方式/会员/关注与评论数，可退出登录；账号页提供直达扫码/短信/邮箱入口与「一键演示登录」。`MockAuth` 单测覆盖三种登录流与确定性身份；`tests/ui_snapshots.rs` 覆盖二维码、个人资料/退出、短信、邮箱、错误提示与登录态持久化。
 - **社区 / 评论 / 分享 / 关注（P2）**：新增 `src/social.rs` 与社区页（侧边栏「社区 / 评论」或 `C`）：每首歌有确定性的演示评论，支持 `N` 写评论（`Overlay::CommentEditor`，Ctrl+U 清空、Enter 发布、Esc 取消）、`Enter` 点赞/取消点赞、`X`/`Delete` 删除自己的评论、关注/取消关注当前歌手、`S` 分享（生成含歌名/歌手/专辑/当前歌词/标签/`kgm://song/<id>` 的文案，`Enter` 通过 OSC52 写入终端剪贴板）；状态（关注、我的评论、点赞）持久化在 `meta.social_state` 并参与云同步。
-- **云同步（P2，真实可用的本地文件夹实现）**：新增 `src/sync.rs`：`SyncSnapshot` + 确定性合并算法（收藏并集、歌单按 `updated_at` 新者胜出/缺失补齐、最近播放按歌曲取最新时间与最大次数、搜索历史按 `(query, kind)` 取最新、关注/点赞/评论并集），只同步用户本地歌单，不导入精选/Mock 歌单；账号页「云同步」与 `<data_dir>/sync/kgm_sync.json` 双向合并并回写，指向 Syncthing/Dropbox 等共享目录即可多设备同步；写入前校验远端 JSON（损坏不覆盖），单测覆盖冲突矩阵与幂等性，UI 测试覆盖真实文件合并与本地 SQLite 回写。
+- **云同步（P2，本地共享目录 + 可选 HTTP 远端端点）**：新增 `src/sync.rs`：`SyncSnapshot` + 确定性合并算法（收藏并集、歌单按 `updated_at` 新者胜出/缺失补齐、最近播放按歌曲取最新时间与最大次数、搜索历史按 `(query, kind)` 取最新、关注/点赞/评论并集），只同步用户本地歌单，不导入精选/Mock 歌单；账号页「云同步」默认与 `<data_dir>/sync/kgm_sync.json` 双向合并并回写（指向 Syncthing/Dropbox 等共享目录即可多设备同步）；设置环境变量 `KGM_SYNC_URL`（可选 `KGM_SYNC_TOKEN`，以 `Authorization: Bearer` 发送）后改为真实 HTTP 同步：`GET <url>` 拉取快照（404 视为首次），`PUT <url>` 上传合并后的 JSON（`http_get_snapshot` / `http_put_snapshot`，10 秒超时）。写入前校验远端 JSON（损坏/网络失败不改动本机也不覆盖远端），单测覆盖冲突矩阵、幂等性与本地 fixture HTTP 服务器的 GET/PUT 往返，UI 测试覆盖真实文件合并与本地 SQLite 回写。
 - **分类浏览 / 推荐首页 / 新专辑 / 相似推荐 / 标签排序（P1）**：新增 `Browse` 页（侧边栏「分类浏览」或 `B`）：标签筛选行按 `Enter` 在「全部 → 各标签」间循环，排序行按 `Enter` 在 默认/标题/时长/歌手 间循环，歌曲行播放；首页新增「新专辑」「相似推荐」（共享标签 ×2、同歌手 ×3、同专辑 ×1 打分取前 4）与「探索 → 分类浏览」入口。测试覆盖标签循环与过滤、四种排序、首页新区块、相似度约束，以及搜索框内输入 `b` 不误触页面切换。
 - **音质热切换 / 预加载（P1 完善）**：设置页「音质」切换后立即在当前进度重新解析并加载当前歌曲（不新增最近播放记录，暂停状态保持暂停）；MockProvider 音源解析与音频缓存物化继续复用，新增下一首预加载。
 - **后台控制接口（P1）**：新增 `src/media_controls.rs`：`MediaControls` trait（`update_now_playing`、`poll_commands`、`backend_name`）、`MediaCommand`、默认 `NoopMediaControls`（终端下直接省略）与测试/参考适配器 `RecordingMediaControls`；桌面端可据此接入 MPRIS / Windows SMTC / macOS Now Playing，不影响 `Player` 核心。
-- **外部服务依赖**：`--provider kugou` 目前仅每日 VIP 走真实接口，在线曲库（搜索/歌单/流地址）仍是 Mock；账号登录（扫码/手机号/邮箱）是离线 MockAuth 演示流；社区评论/关注/同步是本地持久化 + 本地共享目录云同步，不连接远端服务；MPRIS 仅接口与测试适配器。真实酷狗 VIP 接口也未在线账号实测（见第 6 节）。
+- **外部服务依赖（仍未完成）**：`--provider kugou` 目前仅每日 VIP 走真实接口，在线曲库（搜索/歌单/流地址）仍是 Mock；账号登录（扫码/手机号/邮箱）是离线 MockAuth 演示流；社区评论/关注是本地持久化，可随云同步（本地共享目录或 `KGM_SYNC_URL` HTTP 端点）跨设备合并，但不是公共线上社区；MPRIS 仅接口与测试适配器，未接 D-Bus。真实酷狗 VIP 接口也未在线账号实测（见第 6 节）。
 
 P2 中依赖远端服务的部分（真实托管云同步/线上评论关注）需要外部接口与授权，当前以上述本地实现 + 接口预留交付。
 
@@ -184,7 +184,7 @@ kugou-tui/
     ├── search.rs (7)            # MockProvider 五类搜索 / 歌词 / 流解析 / 详情 / 封面
     ├── vip_kugou.rs (4)         # 酷狗会话 / 未登录快速失败 / 领取分支矩阵
     ├── viz_fps.rs (1)           # 频谱发出受 visualizer.fps 限帧（10 fps vs 30 fps）
-    ├── ui_snapshots.rs (32)     # 80×24/宽屏 / 端到端播放 / 鼠标点击与悬停 / 弹层 / VIP / Kitty / 导航模式 / 页签 / 提示栏 / 主题 / 逐字高亮 / 可视化样式
+    ├── ui_snapshots.rs (32)     # 80×24/宽屏 / 端到端播放 / 鼠标点击与悬停 / 弹层 / VIP / Kitty / 导航模式 / 页签 / 提示栏 / 主题 / 逐字高亮 / 可视化样式 / 下载 / 登录 / 社区 / 同步 / 分类浏览 / 音质热切换
     └── mpv_smoke.rs (1 ignored) # 真实 mpv 播放 + FFmpeg 频谱冒烟（KGM_MPV_AO=null 本机已跑通）
 ```
 
@@ -486,7 +486,7 @@ kind = "mock"               # mock | kugou
 ```
 配置迁移：v0（无 `version`）→ v1 补 `version` 并把 `[provider].type` 改名为 `kind`；v1 → v2 补齐 `ui.nav_mode = "hjkl"`、`ui.mouse_hover = true` 并写入 `version = 2`。测试覆盖 v0/v1/v2 往返与未来版本拒绝。
 
-环境变量：`KGM_FORCE_KITTY=1`（把当前终端当作 Kitty，用于 tmux 透传 / 强制测试）、`KGM_MPV_AO=null`、`KGM_MPV_BIN`、`KGM_MPV_EXTRA_ARGS`、`KGM_FFMPEG_BIN`（mpv 频谱 tap 使用的 ffmpeg，可指定绝对路径）、`KUGOU_SESSION_FILE`、`KUGOU_USERID`、`KUGOU_TOKEN`、`KUGOU_DFID`、`KUGOU_GATEWAY`。
+环境变量：`KGM_FORCE_KITTY=1`（把当前终端当作 Kitty，用于 tmux 透传 / 强制测试）、`KGM_MPV_AO=null`、`KGM_MPV_BIN`、`KGM_MPV_EXTRA_ARGS`、`KGM_FFMPEG_BIN`（mpv 频谱 tap 使用的 ffmpeg，可指定绝对路径）、`KGM_SYNC_URL` / `KGM_SYNC_TOKEN`（可选 HTTP 云同步端点与 Bearer 令牌）、`KUGOU_SESSION_FILE`、`KUGOU_USERID`、`KUGOU_TOKEN`、`KUGOU_DFID`、`KUGOU_GATEWAY`。
 
 ---
 
@@ -504,7 +504,7 @@ kind = "mock"               # mock | kugou
 - **Material 动态主题**：已实现主色簇量化、强调色/第二强调色/选中底色派生与 WCAG 对比度校验（M2）；`Theme` 仅替换强调色系，后续可让面板/边框也随主色轻微染色并支持多套内置主题。
 - **同步 / 社交（P2）**：`SyncProvider` 接口与云端冲突合并策略待设计；当前数据全在本地 SQLite。
 
-### 测试清单（`cargo test`：123 通过 / 1 ignored）
+### 测试清单（`cargo test`：125 通过 / 1 ignored）
 
 - `tests/lrc.rs`：普通 / 多时间戳 / offset / 译文合并 / 逐字 / 纯音乐 / 无歌词 / 坏时间戳不崩溃 / 内嵌 LRC 样例 / 边界二分。
 - `tests/player.rs`：播放暂停往返、seek clamp、音量与静音还原、顺序到末尾、单曲循环自动 vs 手动、列表循环单曲队列回绕、随机遍历全部且上一首一致、错误重试一次后跳下一首、全部失败停在 `Error` 后 `Space` 重试、不可播直接跳过、过期 token 忽略、队列追加 / 下一首插入 / 移动 / 移除当前 / 清空、恢复断点并暂停、缓冲切换、模式循环、加载中位置事件忽略。
@@ -515,7 +515,7 @@ kind = "mock"               # mock | kugou
 - `src/vip.rs` 单测：完整流程调用序列、tvip 再次升级、升级失败仍记已领取、查询 / 领取异常、去重键只在成功 / 已领取后推进、自动开关 / 登出 / 换日条件。
 - `src/cover.rs` 单测：`auto` 三档降级、Kitty 分片转义格式与单块 `m=0`、合成器去重 / 移动重发 / 清理、半块 / ASCII 尺寸、坏图解码失败、主色簇偏爱高饱和多数色。
 - `src/theme.rs` 单测：midnight 与 9 种封面主色（黑/白/深蓝/浅黄/红/绿/紫/灰/亮黄）派生的主题全部满足强调色/背景、文字/强调色、强调色2/背景与面板、文字/选中底色 ≥ 4.5:1；确定性；极端对比度计算。
-- `src/lyrics.rs`（逐字/KRC 单测）：KRC 编码往返（zlib+XOR+4 字节头+base64）、解析行/逐字时间/offset、非法输入报错、`word_state` 边界、`marked_chars` 空格与文本不一致回退。
+- `src/lyrics.rs`（逐字/KRC 单测）：KRC 编码往返（zlib+XOR+4 字节头+base64）、解析行/逐字时间/offset、`[language:…]` 翻译变体（时间戳/行序/URL-safe base64/非法载荷忽略）、非法输入报错、`word_state` 边界、`marked_chars` 空格与文本不一致回退。
 - `src/viz.rs` 单测：440 Hz 正弦峰值落在预期频带、静音/短块保持平坦、多频混合与范围钳制。
 - `tests/viz_fps.rs`：同一音频线程下 10 fps 与 30 fps 的 520ms 窗口内 `Spectrum` 事件数量差异（5 帧左右 vs 15 帧左右）。
 - `src/providers/kugou/{signer,vip}.rs` 单测：MD5 空串怪癖、`calc_new_mid`、签名手算对照、响应提升与 `op_result`。
@@ -534,7 +534,7 @@ kind = "mock"               # mock | kugou
 - **可视化同步与成本**：mpv 的频谱来自独立 ffmpeg 进程（`-re` 实时解码当前文件），与 mpv 实际输出可能有百毫秒级漂移；每次 seek / 变速会重启 ffmpeg tap（短暂空窗）；远程 URL 也交给 ffmpeg 解码。无法启动 ffmpeg 时自动降级关闭。Mock 频谱仍是按播放时间合成的演示数据。
 - **Kitty 图片**：只直接支持 Kitty 协议终端（及 Ghostty / WezTerm 等兼容终端）；未实现 tmux 透传、Sixel；在 `auto` 下环境变量不能识别的终端会降级为半块 / 色块。通过 `KGM_FORCE_KITTY=1` 可强制。
 - **封面**：Mock 封面 512×512 PNG，仅 Song / Artist 封面；Playlist 封面为持久化的色块 + Emoji（不读取图片文件）。Kitty 图片在弹层打开时被移除，关闭后下一帧重发（不是 alpha 融合淡入）。
-- **逐字高亮**对带逐字/KRC 词时间的行生效；普通 LRC 行仍整行高亮。KRC 的 `[language:...]` 翻译/音译变体尚未解析（LRC 译文合并按最近时间戳 ≤200ms，非独立双轨滚动）。
+- **逐字高亮**对带逐字/KRC 词时间的行生效；普通 LRC 行仍整行高亮。KRC 的 `[language:...]` 翻译变体已支持；音译变体目前与翻译一样写入译文槽位，尚未单独显示；LRC 译文合并按最近时间戳 ≤200ms，非独立双轨滚动。
 - **歌词偏移**方向：正值延后、负值提前；`[offset:]` 标签按 LRC 惯例正值提前，两者独立叠加。歌词与封面缓存仅保存在内存中（不做磁盘缓存）。
 - **`Enter` 在列表中为激活选中项**（而非切换正在播放）；`Tab` 在所有普通页面均切换正在播放。
 - **`↑/↓` 全局调音量**，普通页面列表用 `J/K` 选择。

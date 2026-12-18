@@ -2248,15 +2248,29 @@ impl App {
         }
     }
 
-    /// Bidirectional merge with the shared folder `<data_dir>/sync/kgm_sync.json`.
+    /// Bidirectional sync. Uses the HTTP endpoint in `KGM_SYNC_URL` (optional
+    /// `KGM_SYNC_TOKEN` bearer token) when configured, otherwise the shared
+    /// folder `<data_dir>/sync/kgm_sync.json`.
     pub fn sync_now(&mut self) {
+        let remote_url = std::env::var("KGM_SYNC_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let token = std::env::var("KGM_SYNC_TOKEN").unwrap_or_default();
         let sync_dir = self.paths.data_dir.join("sync");
         let file = sync_dir.join("kgm_sync.json");
-        if let Err(e) = std::fs::create_dir_all(&sync_dir) {
-            self.toast(format!("创建同步目录失败：{e}"), true);
-            return;
+        if remote_url.is_none() {
+            if let Err(e) = std::fs::create_dir_all(&sync_dir) {
+                self.toast(format!("创建同步目录失败：{e}"), true);
+                return;
+            }
         }
-        let remote: Option<SyncSnapshot> = if file.exists() {
+        let remote: Option<SyncSnapshot> = if let Some(url) = &remote_url {
+            match crate::sync::http_get_snapshot(url, &token) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.toast(format!("拉取远端同步快照失败（未改动本机）：{e}"), true);
+                    return;
+                }
+            }
+        } else if file.exists() {
             match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<SyncSnapshot>(&s).map_err(|e| e.to_string())) {
                 Ok(snap) => Some(snap),
                 Err(e) => {
@@ -2294,17 +2308,26 @@ impl App {
         self.library = merged_lib;
         self.social = merged_social;
         let snap = snapshot_from(&self.library, &self.social, now);
-        let json = serde_json::to_string_pretty(&snap).unwrap_or_default();
-        let tmp = file.with_extension("json.tmp");
-        if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &file)) {
-            self.toast(format!("写入云端快照失败：{e}"), true);
-            return;
-        }
+        let target_label = if let Some(url) = &remote_url {
+            if let Err(e) = crate::sync::http_put_snapshot(url, &token, &snap) {
+                self.toast(format!("上传远端同步快照失败（本机已合并）：{e}"), true);
+                return;
+            }
+            url.clone()
+        } else {
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_default();
+            let tmp = file.with_extension("json.tmp");
+            if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &file)) {
+                self.toast(format!("写入云端快照失败：{e}"), true);
+                return;
+            }
+            file.display().to_string()
+        };
         self.last_sync_at = Some(now);
         self.last_sync_msg = Some(stats_text.clone());
         let _ = self.store.set_meta("last_sync_at", &now.to_string());
         self.clamp_current_selection();
-        self.toast(format!("同步完成：{stats_text}（{}）", file.display()), false);
+        self.toast(format!("同步完成：{stats_text}（{target_label}）"), false);
     }
 
     // -----------------------------------------------------------------------

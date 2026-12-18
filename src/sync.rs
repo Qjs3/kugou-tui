@@ -190,6 +190,46 @@ pub fn merge_snapshot(local: &mut Library, social: &mut SocialState, remote: &Sy
     stats
 }
 
+/// HTTP remote sync endpoint helpers (P2/P3): a minimal REST contract that any
+/// small server / serverless function / WebDAV bridge can implement:
+///   GET  <url>  -> 200 JSON SyncSnapshot, or 404 when no snapshot exists yet
+///   PUT  <url>  -> store the JSON body (200/201/204)
+/// Optional `Authorization: Bearer <token>` is sent when `token` is non-empty.
+pub fn http_get_snapshot(url: &str, token: &str) -> Result<Option<SyncSnapshot>, String> {
+    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).build();
+    let mut req = agent.get(url).set("Accept", "application/json");
+    if !token.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {token}"));
+    }
+    let resp = match req.call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(ureq::Error::Status(code, _)) => return Err(format!("HTTP {code}")),
+        Err(e) => return Err(format!("网络错误: {e}")),
+    };
+    let text = resp.into_string().map_err(|e| format!("读取响应失败: {e}"))?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str::<SyncSnapshot>(&text)
+        .map(Some)
+        .map_err(|e| format!("远端同步快照解析失败: {e}"))
+}
+
+pub fn http_put_snapshot(url: &str, token: &str, snap: &SyncSnapshot) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).build();
+    let body = serde_json::to_string(snap).map_err(|e| e.to_string())?;
+    let mut req = agent.put(url).set("Content-Type", "application/json");
+    if !token.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {token}"));
+    }
+    match req.send_string(&body) {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
+        Err(e) => Err(format!("网络错误: {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +345,77 @@ mod tests {
         remote.playlists.push(Playlist { id: "mockpl".into(), origin: "mock".into(), ..Default::default() });
         merge_snapshot(&mut local, &mut social, &remote);
         assert_eq!(local.playlists.len(), 1, "non-local playlists are never imported");
+    }
+
+    #[test]
+    fn http_sync_roundtrip_against_local_fixture_server() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let remote = SyncSnapshot {
+            version: 1,
+            exported_at: 77,
+            favorites: vec!["s07".into()],
+            social: SocialState { following: vec!["ar3".into()], ..Default::default() },
+            ..Default::default()
+        };
+        let remote_json = serde_json::to_string(&remote).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let uploaded: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let uploaded2 = uploaded.clone();
+        let handle = std::thread::spawn(move || {
+            let remote_json = remote_json;
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                if content_length > 0 {
+                    reader.read_exact(&mut body).unwrap();
+                }
+                let mut stream = stream;
+                if request_line.starts_with("GET") {
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", remote_json.len(), remote_json);
+                    stream.write_all(resp.as_bytes()).unwrap();
+                } else if request_line.starts_with("PUT") {
+                    *uploaded2.lock().unwrap() = Some(String::from_utf8(body).unwrap());
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+                } else {
+                    stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+            }
+        });
+        let url = format!("http://{addr}/sync");
+        let got = http_get_snapshot(&url, "secret-token").unwrap().expect("remote snapshot");
+        assert_eq!(got.favorites, vec!["s07".to_string()]);
+        assert_eq!(got.social.following, vec!["ar3".to_string()]);
+        let mut local = Library::default();
+        let mut social = SocialState::default();
+        local.favorites.push("s01".into());
+        social.following.push("ar1".into());
+        let stats = merge_snapshot(&mut local, &mut social, &got);
+        assert_eq!(stats.favorites_added, 1);
+        let snap = snapshot_from(&local, &social, 123);
+        http_put_snapshot(&url, "secret-token", &snap).unwrap();
+        handle.join().unwrap();
+        let body = uploaded.lock().unwrap().clone().expect("PUT body captured");
+        let put_snap: SyncSnapshot = serde_json::from_str(&body).unwrap();
+        assert!(put_snap.favorites.contains(&"s01".to_string()) && put_snap.favorites.contains(&"s07".to_string()));
+        assert!(put_snap.social.following.contains(&"ar1".to_string()) && put_snap.social.following.contains(&"ar3".to_string()));
     }
 }
