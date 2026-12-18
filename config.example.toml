@@ -10,11 +10,13 @@ version = 3
 sidebar_collapsed = false
 # 封面协议：auto（检测到 Kitty 时用 Kitty 像素图，否则 Unicode 半块真实图像）| kitty | halfblock | tile | ascii | off
 cover_protocol = "auto"
-# 主题：midnight（固定高对比暗色）| cover（跟随封面，由 follow_cover_theme 控制）
+# 主题：midnight（固定高对比暗色）| cover（跟随封面整体界面 MD3 动态取色）
+#       terminal16（只使用终端 16 色 ANSI 调色盘）| terminal256（使用终端 256 色 xterm 调色盘）
+# 设置页「主题模式」Enter 打开选项弹窗选择，自动保存
 theme = "midnight"
-# 跟随封面整体界面 Material Design 3 动态取色：由封面主色生成 MD3 色调板，
-# 覆盖背景 / 面板 / 边框 / 文字 / 悬停选中 / 强调色 / 语义色（WCAG AA 对比度校验）
-# 设置页「主题」Enter 可直接切换；封面加载完成后生效
+# 兼容旧配置的跟随封面开关；theme = "cover" 时会同步为 true。
+# 动态取色结果会按封面缓存在 SQLite（meta: theme_cache / theme_last），
+# 下次启动立即恢复上次调色板，不会先闪一下默认 midnight 主题。
 follow_cover_theme = false
 # 导航键模式（F2 切换）：
 #   hjkl   —— 默认：j/k 选择、h/l 切 tab；方向键 ←/→ 调进度、↑/↓ 调音量（Shift+←/→ ±30s）

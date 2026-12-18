@@ -1363,8 +1363,11 @@ fn theme_follows_cover_with_readable_contrast_and_toggles_back_to_midnight() {
     let accent = h.app.cover_loaded.as_ref().expect("cover loaded").accent;
     assert_eq!(h.app.theme, Theme::midnight());
 
-    // turn on follow-cover theme via the settings action
+    // turn on follow-cover theme via the settings popup
     h.app.activate_setting("theme");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingChoice(_))));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
     assert!(h.app.cfg.ui.follow_cover_theme);
     assert_eq!(h.app.cfg.ui.theme, "cover");
     assert_eq!(h.app.theme.name, "cover");
@@ -1402,14 +1405,18 @@ fn theme_follows_cover_with_readable_contrast_and_toggles_back_to_midnight() {
     }
     assert!(found, "settings page title cell not found in top bar");
 
-    // toggling off returns to midnight and persists
+    // choosing midnight returns to midnight and persists
     h.app.activate_setting("theme");
+    h.key(KeyCode::Char('k'));
+    h.key(KeyCode::Enter);
     assert!(!h.app.cfg.ui.follow_cover_theme);
     assert_eq!(h.app.theme, Theme::midnight());
     let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
     assert!(saved.contains("follow_cover_theme = false"));
-    // turning it back on while a cover is already loaded applies immediately
+    // choosing cover again while a cover is already loaded applies immediately
     h.app.activate_setting("theme");
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
     assert_eq!(h.app.theme.name, "cover");
 }
 
@@ -2133,7 +2140,7 @@ fn dynamic_theme_applies_material_palette_to_whole_interface() {
     let mut h = Harness::new(true);
     h.app.play_songs(vec!["s01".into()], 0, 0);
     h.pump(450);
-    h.app.activate_setting("theme");
+    h.app.apply_setting_choice("theme", kugou_tui::config::ThemeMode::Cover.index());
     let theme = h.app.theme;
     assert_eq!(theme.name, "cover");
     let (_, cells, _w) = h.render_full(140, 40);
@@ -2391,4 +2398,215 @@ fn popup_clears_wide_chars_at_its_side_margins_across_widths() {
             }
         }
     }
+}
+
+
+#[test]
+fn terminal_palette_themes_apply_terminal_colours_and_persist() {
+    use kugou_tui::config::ThemeMode;
+    use kugou_tui::theme::Theme;
+    use ratatui::style::Color;
+
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(350);
+    assert!(h.app.cover_loaded.is_some());
+
+    h.app.apply_setting_choice("theme", ThemeMode::Terminal16.index());
+    assert_eq!(h.app.theme, Theme::terminal16());
+    assert_eq!(h.app.cfg.ui.theme, "terminal16");
+    assert!(!h.app.cfg.ui.follow_cover_theme);
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains("theme = \"terminal16\""), "{saved}");
+    let (_, cells, _) = h.render_full(80, 24);
+    for c in &cells {
+        for col in [c.fg, c.bg] {
+            match col {
+                Color::Reset
+                | Color::Black
+                | Color::Red
+                | Color::Green
+                | Color::Yellow
+                | Color::Blue
+                | Color::Magenta
+                | Color::Cyan
+                | Color::Gray
+                | Color::DarkGray
+                | Color::LightRed
+                | Color::LightGreen
+                | Color::LightYellow
+                | Color::LightBlue
+                | Color::LightMagenta
+                | Color::LightCyan
+                | Color::White => {}
+                other => panic!("terminal16 rendered a non-16-colour cell colour: {other:?}"),
+            }
+        }
+    }
+
+    h.app.apply_setting_choice("theme", ThemeMode::Terminal256.index());
+    assert_eq!(h.app.theme, Theme::terminal256());
+    assert_eq!(h.app.cfg.ui.theme, "terminal256");
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains("theme = \"terminal256\""), "{saved}");
+    let (_, cells, _) = h.render_full(80, 24);
+    let mut indexed = 0usize;
+    for c in &cells {
+        for col in [c.fg, c.bg] {
+            match col {
+                Color::Reset => {}
+                Color::Indexed(_) => indexed += 1,
+                other => panic!("terminal256 rendered a non-256-colour cell colour: {other:?}"),
+            }
+        }
+    }
+    assert!(indexed > 0, "terminal256 should render indexed palette cells");
+
+    // Popup exposes all four modes including both terminal palette themes.
+    h.app.open_setting_choice("theme");
+    match &h.app.overlay {
+        Some(Overlay::SettingChoice(st)) => {
+            assert_eq!(st.labels.len(), 4);
+            assert_eq!(st.selected, ThemeMode::Terminal256.index());
+            assert!(st.labels.iter().any(|l| l.contains("16 色")));
+            assert!(st.labels.iter().any(|l| l.contains("256 色")));
+        }
+        _ => panic!("theme setting should open choice popup"),
+    }
+}
+
+#[test]
+fn player_bar_top_row_click_anywhere_opens_now_playing() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(300);
+    let _ = h.render(80, 24);
+    let row_rect = h
+        .app
+        .hit_regions
+        .iter()
+        .rev()
+        .find(|r| r.action == HitAction::PlayNowPlaying && r.rect.width == 80)
+        .map(|r| r.rect)
+        .expect("full top-row NowPlaying hit region");
+    assert_eq!(row_rect.height, 1);
+    for col in [
+        row_rect.x,
+        row_rect.x + 1,
+        row_rect.x + row_rect.width / 2,
+        row_rect.x + row_rect.width - 2,
+    ] {
+        h.app.navigate(Route::Home);
+        let _ = h.render(80, 24);
+        h.app.update(Msg::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row: row_rect.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert_eq!(
+            h.app.route,
+            Route::NowPlaying,
+            "clicking the player bar top row at column {col} should open NowPlaying"
+        );
+    }
+}
+
+#[test]
+fn dynamic_theme_is_cached_and_restored_on_next_launch() {
+    use kugou_tui::config::{ProviderKind, ThemeMode};
+    use kugou_tui::theme::{Theme, ThemeCache};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        config_file: tmp.path().join("config.toml"),
+        data_dir: tmp.path().join("data"),
+        cache_dir: tmp.path().join("cache"),
+    };
+    std::fs::create_dir_all(&paths.data_dir).unwrap();
+    let db_path = paths.data_dir.join("data.db");
+    let provider = Arc::new(MockProvider::new(tmp.path().join("audio")));
+    let mut cfg = Config::default();
+    cfg.provider.kind = ProviderKind::Mock;
+    cfg.ui.cover_protocol = CoverProtocol::Tile;
+    cfg.ui.set_theme_mode(ThemeMode::Cover);
+
+    let store = Arc::new(SqliteStorage::open(&db_path).unwrap());
+    let (tx, rx) = mpsc::channel();
+    let mut app = App::new(
+        cfg.clone(),
+        paths.clone(),
+        provider.clone(),
+        store,
+        AudioHandle::null(),
+        ResolvedAudio::Mock,
+        "Mock 模拟".into(),
+        true,
+        tx,
+        None,
+    );
+    let key1 = app.songs.get("s01").unwrap().cover.clone().unwrap();
+    let key2 = app.songs.get("s02").unwrap().cover.clone().unwrap();
+    assert_ne!(key1, key2, "test fixtures need two distinct cover references");
+
+    app.play_songs(vec!["s01".into(), "s02".into()], 0, 0);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.cover_loaded.as_ref().map(|c| c.key.as_str()) != Some(key1.as_str())
+        && Instant::now() < deadline
+    {
+        if let Ok(msg) = rx.recv_timeout(Duration::from_millis(20)) {
+            app.update(msg);
+        }
+    }
+    assert_eq!(app.cover_loaded.as_ref().map(|c| c.key.as_str()), Some(key1.as_str()));
+    let theme1 = app.theme;
+    assert_eq!(theme1.name, "cover");
+    assert_ne!(theme1, Theme::midnight());
+    assert_eq!(theme1, Theme::from_cover(app.cover_loaded.as_ref().unwrap().accent));
+
+    // Switching to a second cover also writes its palette into the cache.
+    let eff = app.player.next(true);
+    app.apply_effects(eff);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.cover_loaded.as_ref().map(|c| c.key.as_str()) != Some(key2.as_str())
+        && Instant::now() < deadline
+    {
+        if let Ok(msg) = rx.recv_timeout(Duration::from_millis(20)) {
+            app.update(msg);
+        }
+    }
+    assert_eq!(app.cover_loaded.as_ref().map(|c| c.key.as_str()), Some(key2.as_str()));
+    let theme2 = app.theme;
+    assert_eq!(theme2.name, "cover");
+    assert_ne!(theme2, theme1, "different cover should derive a different palette");
+
+    let cache_json = app.store.get_meta("theme_cache").unwrap().expect("theme_cache persisted");
+    let cache: std::collections::HashMap<String, ThemeCache> = serde_json::from_str(&cache_json).unwrap();
+    assert!(cache.contains_key(&key1), "first cover palette should be cached");
+    assert!(cache.contains_key(&key2), "second cover palette should be cached");
+    assert_eq!(Theme::from_cache(&cache[&key1]), theme1);
+    assert_eq!(Theme::from_cache(&cache[&key2]), theme2);
+    let last_json = app.store.get_meta("theme_last").unwrap().expect("theme_last persisted");
+    let last: ThemeCache = serde_json::from_str(&last_json).unwrap();
+    assert_eq!(Theme::from_cache(&last), theme2);
+
+    drop(app);
+
+    // Next launch restores the cached palette immediately (before any cover
+    // request finishes), so there is no flash of the default midnight theme.
+    let store2 = Arc::new(SqliteStorage::open(&db_path).unwrap());
+    let (tx2, _rx2) = mpsc::channel();
+    let app2 = App::new(
+        cfg,
+        paths,
+        provider,
+        store2,
+        AudioHandle::null(),
+        ResolvedAudio::Mock,
+        "Mock 模拟".into(),
+        true,
+        tx2,
+        None,
+    );
+    assert_eq!(app2.theme, theme2, "startup should restore the cached dynamic cover palette");
 }

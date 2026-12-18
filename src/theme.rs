@@ -10,11 +10,38 @@
 use std::cell::RefCell;
 
 use ratatui::style::Color;
+use serde::{Deserialize, Serialize};
 
 pub type Rgb = (u8, u8, u8);
 
 pub const BG_RGB: Rgb = (15, 23, 42);
 pub const PANEL_RGB: Rgb = (22, 31, 51);
+
+/// Serializable snapshot of a fully derived palette so dynamic cover themes can
+/// be restored instantly on the next launch (avoiding a flash of midnight).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeCache {
+    pub name: String,
+    pub follow_cover: bool,
+    pub accent: Rgb,
+    pub accent2: Rgb,
+    pub accent_fg: Rgb,
+    pub selection: Rgb,
+    pub bg: Rgb,
+    pub panel: Rgb,
+    pub panel_hi: Rgb,
+    pub border: Rgb,
+    pub text: Rgb,
+    pub muted: Rgb,
+    pub dim: Rgb,
+    pub good: Rgb,
+    pub warn: Rgb,
+    pub error: Rgb,
+    pub error_container: Rgb,
+    pub pink: Rgb,
+    pub hover: Rgb,
+    pub sel: Rgb,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
@@ -139,6 +166,223 @@ impl Theme {
         }
     }
 
+    /// Serializable snapshot of the RGB roles of this theme.
+    pub fn to_cache(&self) -> ThemeCache {
+        ThemeCache {
+            name: self.name.to_string(),
+            follow_cover: self.follow_cover,
+            accent: self.accent_rgb,
+            accent2: self.accent2_rgb,
+            accent_fg: self.accent_fg_rgb,
+            selection: self.selection_rgb,
+            bg: self.bg_rgb,
+            panel: self.panel_rgb,
+            panel_hi: self.panel_hi_rgb,
+            border: self.border_rgb,
+            text: self.text_rgb,
+            muted: self.muted_rgb,
+            dim: self.dim_rgb,
+            good: self.good_rgb,
+            warn: self.warn_rgb,
+            error: self.error_rgb,
+            error_container: self.error_container_rgb,
+            pink: self.pink_rgb,
+            hover: self.hover_rgb,
+            sel: self.sel_rgb,
+        }
+    }
+
+    pub fn from_cache(c: &ThemeCache) -> Self {
+        Self {
+            name: match c.name.as_str() {
+                "terminal16" => "terminal16",
+                "terminal256" => "terminal256",
+                "midnight" => "midnight",
+                _ => "cover",
+            },
+            follow_cover: c.follow_cover,
+            accent: to_color(c.accent),
+            accent_rgb: c.accent,
+            accent2: to_color(c.accent2),
+            accent2_rgb: c.accent2,
+            accent_fg: to_color(c.accent_fg),
+            accent_fg_rgb: c.accent_fg,
+            selection: to_color(c.selection),
+            selection_rgb: c.selection,
+            bg: to_color(c.bg),
+            bg_rgb: c.bg,
+            panel: to_color(c.panel),
+            panel_rgb: c.panel,
+            panel_hi: to_color(c.panel_hi),
+            panel_hi_rgb: c.panel_hi,
+            border: to_color(c.border),
+            border_rgb: c.border,
+            text: to_color(c.text),
+            text_rgb: c.text,
+            muted: to_color(c.muted),
+            muted_rgb: c.muted,
+            dim: to_color(c.dim),
+            dim_rgb: c.dim,
+            good: to_color(c.good),
+            good_rgb: c.good,
+            warn: to_color(c.warn),
+            warn_rgb: c.warn,
+            error: to_color(c.error),
+            error_rgb: c.error,
+            error_container: to_color(c.error_container),
+            error_container_rgb: c.error_container,
+            pink: to_color(c.pink),
+            pink_rgb: c.pink,
+            hover: to_color(c.hover),
+            hover_rgb: c.hover,
+            sel: to_color(c.sel),
+            sel_rgb: c.sel,
+        }
+    }
+
+    fn from_palette(
+        name: &'static str,
+        follow_cover: bool,
+        bg: Color,
+        panel: Color,
+        panel_hi: Color,
+        border: Color,
+        text: Color,
+        muted: Color,
+        dim: Color,
+        good: Color,
+        warn: Color,
+        error: Color,
+        error_container: Color,
+        pink: Color,
+        hover: Color,
+        sel: Color,
+        accent: Color,
+        accent2: Color,
+        accent_fg: Color,
+        selection: Color,
+    ) -> Self {
+        // Approximate RGBs (only used by tooltips/contrast helpers; actual
+        // rendering uses the terminal-palette Color variants directly).
+        let rgb_of = |c: Color| -> Rgb {
+            match c {
+                Color::Black => (0, 0, 0),
+                Color::Red => (205, 49, 49),
+                Color::Green => (13, 188, 121),
+                Color::Yellow => (229, 229, 16),
+                Color::Blue => (36, 114, 200),
+                Color::Magenta => (188, 63, 188),
+                Color::Cyan => (17, 168, 205),
+                Color::Gray => (130, 130, 130),
+                Color::DarkGray => (80, 80, 80),
+                Color::LightRed => (255, 80, 80),
+                Color::LightGreen => (35, 209, 139),
+                Color::LightYellow => (245, 245, 67),
+                Color::LightBlue => (59, 142, 234),
+                Color::LightMagenta => (214, 112, 214),
+                Color::LightCyan => (41, 184, 219),
+                Color::White => (229, 229, 229),
+                Color::Indexed(i) => indexed_rgb(i),
+                _ => (128, 128, 128),
+            }
+        };
+        let selection_rgb = rgb_of(selection);
+        Self {
+            name,
+            follow_cover,
+            accent,
+            accent_rgb: rgb_of(accent),
+            accent2,
+            accent2_rgb: rgb_of(accent2),
+            accent_fg,
+            accent_fg_rgb: rgb_of(accent_fg),
+            selection,
+            selection_rgb,
+            bg,
+            bg_rgb: rgb_of(bg),
+            panel,
+            panel_rgb: rgb_of(panel),
+            panel_hi,
+            panel_hi_rgb: rgb_of(panel_hi),
+            border,
+            border_rgb: rgb_of(border),
+            text,
+            text_rgb: rgb_of(text),
+            muted,
+            muted_rgb: rgb_of(muted),
+            dim,
+            dim_rgb: rgb_of(dim),
+            good,
+            good_rgb: rgb_of(good),
+            warn,
+            warn_rgb: rgb_of(warn),
+            error,
+            error_rgb: rgb_of(error),
+            error_container,
+            error_container_rgb: rgb_of(error_container),
+            pink,
+            pink_rgb: rgb_of(pink),
+            hover,
+            hover_rgb: rgb_of(hover),
+            sel,
+            sel_rgb: rgb_of(sel),
+        }
+    }
+
+    /// Theme using only the terminal's 16-colour ANSI palette (0–15 / named
+    /// ANSI colours), so it follows the terminal colour scheme.
+    pub fn terminal16() -> Self {
+        Self::from_palette(
+            "terminal16",
+            false,
+            Color::Black,
+            Color::Black,
+            Color::DarkGray,
+            Color::Blue,
+            Color::White,
+            Color::Gray,
+            Color::DarkGray,
+            Color::LightGreen,
+            Color::LightYellow,
+            Color::LightRed,
+            Color::Red,
+            Color::LightMagenta,
+            Color::DarkGray,
+            Color::Blue,
+            Color::LightCyan,
+            Color::LightMagenta,
+            Color::Black,
+            Color::Blue,
+        )
+    }
+
+    /// Theme using the terminal's 256-colour xterm palette (`Color::Indexed`),
+    /// so it inherits the terminal's 256-colour scheme.
+    pub fn terminal256() -> Self {
+        Self::from_palette(
+            "terminal256",
+            false,
+            Color::Indexed(233),
+            Color::Indexed(235),
+            Color::Indexed(238),
+            Color::Indexed(240),
+            Color::Indexed(252),
+            Color::Indexed(246),
+            Color::Indexed(242),
+            Color::Indexed(114),
+            Color::Indexed(221),
+            Color::Indexed(203),
+            Color::Indexed(52),
+            Color::Indexed(213),
+            Color::Indexed(239),
+            Color::Indexed(24),
+            Color::Indexed(75),
+            Color::Indexed(141),
+            Color::Indexed(233),
+            Color::Indexed(24),
+        )
+    }
+
     /// Derive a full Material Design 3-like dark tonal scheme from the cover's
     /// dominant colour (CIELAB tonal palettes; primary / tertiary / neutral /
     /// neutral-variant / error roles mapped to dark-theme tones).
@@ -215,6 +459,40 @@ impl Theme {
             hover_rgb: hover,
             sel: to_color(primary_container),
             sel_rgb: primary_container,
+        }
+    }
+}
+
+fn indexed_rgb(i: u8) -> Rgb {
+    // Standard xterm 256-colour approximation for metadata/contrast helpers.
+    match i {
+        0 => (0, 0, 0),
+        1 => (205, 49, 49),
+        2 => (13, 188, 121),
+        3 => (229, 229, 16),
+        4 => (36, 114, 200),
+        5 => (188, 63, 188),
+        6 => (17, 168, 205),
+        7 => (229, 229, 229),
+        8 => (80, 80, 80),
+        9 => (255, 80, 80),
+        10 => (35, 209, 139),
+        11 => (245, 245, 67),
+        12 => (59, 142, 234),
+        13 => (214, 112, 214),
+        14 => (41, 184, 219),
+        15 => (255, 255, 255),
+        16..=231 => {
+            let i = i - 16;
+            let r = i / 36;
+            let g = (i % 36) / 6;
+            let b = i % 6;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            (level(r), level(g), level(b))
+        }
+        232..=255 => {
+            let v = 8 + (i - 232) * 10;
+            (v, v, v)
         }
     }
 }
@@ -430,6 +708,37 @@ mod tests {
         set_active_theme(t);
         assert_eq!(active_theme(), t);
         set_active_theme(Theme::midnight());
+    }
+
+    #[test]
+    fn terminal_palette_themes_use_16_and_256_colours_and_roundtrip_cache() {
+        let t16 = Theme::terminal16();
+        assert_eq!(t16.name, "terminal16");
+        assert_eq!(t16.bg, Color::Black);
+        assert_eq!(t16.text, Color::White);
+        assert_eq!(t16.accent, Color::LightCyan);
+        assert_eq!(t16.accent2, Color::LightMagenta);
+        assert!(!t16.follow_cover);
+        let t256 = Theme::terminal256();
+        assert_eq!(t256.name, "terminal256");
+        for c in [t256.bg, t256.panel, t256.panel_hi, t256.border, t256.text, t256.muted, t256.dim, t256.accent, t256.accent2, t256.accent_fg, t256.selection, t256.hover, t256.error, t256.good, t256.warn] {
+            assert!(matches!(c, Color::Indexed(_)), "terminal256 must only use indexed palette colours, got {c:?}");
+        }
+        assert!(!t256.follow_cover);
+        // Dynamic cover palettes roundtrip through the cache exactly.
+        let cover = Theme::from_cover((220, 40, 60));
+        let cache = cover.to_cache();
+        assert_eq!(Theme::from_cache(&cache), cover);
+        let json = serde_json::to_string(&cache).unwrap();
+        let back: ThemeCache = serde_json::from_str(&json).unwrap();
+        assert_eq!(Theme::from_cache(&back), cover);
+        // Midnight uses RGB colours and roundtrips as a snapshot; terminal
+        // palette themes are deterministic from their mode (not cached as RGB).
+        assert_eq!(Theme::from_cache(&Theme::midnight().to_cache()), Theme::midnight());
+        let t256_cache = t256.to_cache();
+        assert_eq!(t256_cache.bg, t256.bg_rgb);
+        assert_eq!(t256_cache.accent, t256.accent_rgb);
+        assert_eq!(Theme::from_cache(&t256_cache).name, "terminal256");
     }
 
     #[test]

@@ -653,6 +653,11 @@ pub fn render_tile(frame: &mut Frame, rect: Rect, label: &str, color: Color) {
 }
 
 fn accent_for(app: &App) -> Color {
+    // Terminal palette themes must render exclusively with the terminal's own
+    // colours; only the RGB themes use the cover's true-colour accent.
+    if matches!(app.theme.name, "terminal16" | "terminal256") {
+        return app.theme.accent;
+    }
     app.cover_loaded
         .as_ref()
         .map(|c| rgb(c.accent))
@@ -765,6 +770,12 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         b.plain(truncate_display(&right_badge, right_w), badge_style);
     }
     frame.render_widget(Paragraph::new(b.line()).style(panel), row0);
+    // The whole top info row of the player bar opens Now Playing (not just the
+    // thumbnail at the far left). Push after the row so it is the active hit.
+    app.hit_regions.push(HitRegion {
+        rect: Rect::new(area.x, row0.y, area.width, 1),
+        action: HitAction::PlayNowPlaying,
+    });
 
     // ---- row 1: progress ----
     render_progress_row(frame, app, row1, true);

@@ -554,10 +554,10 @@ impl App {
             RowKind::Setting("theme".into()),
             "主题模式",
             format!(
-                "跟随封面 + WCAG 校验：整体界面 MD3 取色（背景/面板/文字/边框/强调色）/ midnight 固定 · 当前：{}",
+                "跟随封面 MD3 + WCAG 校验（整体界面动态取色并缓存）/ 16 色终端调色盘 / 256 色终端调色盘 / midnight 固定 · 当前：{}",
                 self.theme.name
             ),
-            if self.cfg.ui.follow_cover_theme { "跟随封面" } else { "midnight" }.to_string(),
+            self.cfg.ui.theme_mode().label().to_string(),
         ));
         rows.push(PageRow::selectable(
             RowKind::Setting("nowplaying_split".into()),
@@ -1215,10 +1215,7 @@ impl App {
     pub fn activate_setting(&mut self, id: &str) {
         match id {
             "cover_protocol" => self.open_setting_choice("cover_protocol"),
-            "theme" => {
-                let on = !self.cfg.ui.follow_cover_theme;
-                self.set_follow_cover_theme(on);
-            }
+            "theme" => self.open_setting_choice("theme"),
             "sidebar_collapsed" => {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
                 self.cfg.ui.sidebar_collapsed = self.sidebar_collapsed;

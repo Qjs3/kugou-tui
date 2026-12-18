@@ -75,6 +75,52 @@ impl CoverProtocol {
     }
 }
 
+/// Theme selection exposed in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    /// Fixed midnight dark palette.
+    #[default]
+    Midnight,
+    /// Dynamic Material Design 3 palette derived from the cover's dominant colour.
+    Cover,
+    /// Follow the terminal's 16-colour ANSI palette.
+    Terminal16,
+    /// Follow the terminal's 256-colour xterm palette.
+    Terminal256,
+}
+
+impl ThemeMode {
+    pub const ALL: [ThemeMode; 4] = [
+        ThemeMode::Midnight,
+        ThemeMode::Cover,
+        ThemeMode::Terminal16,
+        ThemeMode::Terminal256,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Midnight => "midnight（固定深色）",
+            ThemeMode::Cover => "跟随封面（整体 MD3 动态取色）",
+            ThemeMode::Terminal16 => "16 色终端调色盘",
+            ThemeMode::Terminal256 => "256 色终端调色盘",
+        }
+    }
+    pub fn config_value(self) -> &'static str {
+        match self {
+            ThemeMode::Midnight => "midnight",
+            ThemeMode::Cover => "cover",
+            ThemeMode::Terminal16 => "terminal16",
+            ThemeMode::Terminal256 => "terminal256",
+        }
+    }
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
+    }
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or(Self::Midnight)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioBackendKind {
@@ -186,6 +232,23 @@ impl Default for UiConfig {
             mouse_hover: true,
             nowplaying_split: NowPlayingSplit::Auto,
         }
+    }
+}
+
+impl UiConfig {
+    /// Effective theme mode derived from the persisted `theme` string and the
+    /// legacy `follow_cover_theme` flag.
+    pub fn theme_mode(&self) -> ThemeMode {
+        match self.theme.as_str() {
+            "terminal16" => ThemeMode::Terminal16,
+            "terminal256" => ThemeMode::Terminal256,
+            _ if self.follow_cover_theme || self.theme == "cover" => ThemeMode::Cover,
+            _ => ThemeMode::Midnight,
+        }
+    }
+    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
+        self.theme = mode.config_value().to_string();
+        self.follow_cover_theme = mode == ThemeMode::Cover;
     }
 }
 

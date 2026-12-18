@@ -960,5 +960,8 @@ fn render_bottom_progress(frame: &mut Frame, app: &mut App, rect: Rect) {
 
 // Re-export used by other UI modules (cover tile accents).
 pub fn accent_for_pub(app: &App) -> Color {
+    if matches!(app.theme.name, "terminal16" | "terminal256") {
+        return app.theme.accent;
+    }
     app.cover_loaded.as_ref().map(|c| rgb(c.accent)).unwrap_or_else(|| crate::theme::active_theme().accent)
 }

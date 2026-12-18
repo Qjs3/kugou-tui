@@ -14,7 +14,7 @@ use ratatui::layout::Rect;
 
 use crate::audio::{AudioCmd, AudioEvent, AudioHandle};
 use crate::auth::{AuthBackend, AuthSession, AuthState, MockAuth, QrKind, QrPoll};
-use crate::config::{AudioBackendKind, Config, CoverProtocol, NavMode, NowPlayingSplit, Paths, ProviderKind};
+use crate::config::{AudioBackendKind, Config, CoverProtocol, NavMode, NowPlayingSplit, Paths, ProviderKind, ThemeMode};
 use crate::cover::{decode_cover, effective_protocol, env_claims_kitty, env_claims_truecolor, DecodedCover, EffectiveCover, KittyPlacement};
 use crate::domain::*;
 use crate::download::{part_path, run_download, DownloadEvent};
@@ -25,7 +25,7 @@ use crate::providers::kugou::cloud::{self, CloudListRef, CloudOpOutcome, CloudSy
 use crate::providers::kugou::{KugouAuthBackend, KugouSession, KugouVipApi};
 use crate::providers::MusicProvider;
 use crate::storage::{now_ts, LibraryStore, SqliteStorage};
-use crate::theme::Theme;
+use crate::theme::{Rgb, Theme, ThemeCache};
 use crate::social::SocialState;
 use crate::sync::{merge_snapshot, snapshot_from, SyncSnapshot};
 use crate::vip::{apply_result, identity_from_parts, perform_claim, should_auto_run, status_text, today_local, MockVipApi};
@@ -641,6 +641,8 @@ pub struct App {
     pub viz_supported: bool,
     pub dragging_progress: bool,
     pub theme: Theme,
+    pub theme_cache: HashMap<String, ThemeCache>,
+    pub theme_last: Option<ThemeCache>,
     pub pointer: Option<(u16, u16)>,
     pub hover_action: Option<HitAction>,
     pub hover_layer: HoverLayer,
@@ -787,6 +789,26 @@ impl App {
             Arc::new(MockAuth)
         };
 
+        // Theme persistence: restore the last dynamic cover palette immediately
+        // (and reuse cached per-cover palettes) so startup never flashes midnight.
+        let theme_cache: HashMap<String, ThemeCache> = store
+            .get_meta("theme_cache")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let theme_last: Option<ThemeCache> = store
+            .get_meta("theme_last")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        let initial_theme = match cfg.ui.theme_mode() {
+            ThemeMode::Midnight => Theme::midnight(),
+            ThemeMode::Cover => theme_last.as_ref().map(Theme::from_cache).unwrap_or_else(Theme::midnight),
+            ThemeMode::Terminal16 => Theme::terminal16(),
+            ThemeMode::Terminal256 => Theme::terminal256(),
+        };
+
         let mut app = Self {
             cfg,
             paths,
@@ -861,7 +883,9 @@ impl App {
             viz_bands: vec![0.0; 24],
             viz_supported,
             dragging_progress: false,
-            theme: Theme::midnight(),
+            theme: initial_theme,
+            theme_cache,
+            theme_last,
             pointer: None,
             hover_action: None,
             hover_layer: HoverLayer::Base,
@@ -1244,30 +1268,80 @@ impl App {
         }
     }
 
-    /// Toggle "follow cover theme": derive accent colours from the current cover.
-    pub fn set_follow_cover_theme(&mut self, on: bool) {
-        self.cfg.ui.follow_cover_theme = on;
-        self.cfg.ui.theme = if on { "cover".into() } else { "midnight".into() };
-        if on {
-            if let Some(cover) = &self.cover_loaded {
-                self.theme = Theme::from_cover(cover.accent);
-            } else {
-                self.theme = Theme::midnight();
+    fn persist_theme_cache(&self) {
+        if let Ok(json) = serde_json::to_string(&self.theme_cache) {
+            let _ = self.store.set_meta("theme_cache", &json);
+        }
+    }
+
+    fn persist_theme_last(&mut self) {
+        self.theme_last = Some(self.theme.to_cache());
+        if let Ok(json) = serde_json::to_string(self.theme_last.as_ref().unwrap()) {
+            let _ = self.store.set_meta("theme_last", &json);
+        }
+    }
+
+    /// Look up (or derive and cache) the dynamic MD3 theme for a cover key.
+    fn theme_for_cover(&mut self, key: &str, accent: Rgb) -> Theme {
+        if let Some(cached) = self.theme_cache.get(key) {
+            return Theme::from_cache(cached);
+        }
+        let theme = Theme::from_cover(accent);
+        self.theme_cache.insert(key.to_string(), theme.to_cache());
+        if self.theme_cache.len() > 64 {
+            if let Some(oldest) = self.theme_cache.keys().next().cloned() {
+                self.theme_cache.remove(&oldest);
             }
-        } else {
-            self.theme = Theme::midnight();
+        }
+        self.persist_theme_cache();
+        theme
+    }
+
+    fn apply_cover_theme(&mut self, key: &str, accent: Rgb) {
+        if self.cfg.ui.theme_mode() != ThemeMode::Cover {
+            return;
+        }
+        let theme = self.theme_for_cover(key, accent);
+        self.theme = theme;
+        self.persist_theme_last();
+    }
+
+    fn restore_last_cover_theme(&mut self) {
+        if self.cfg.ui.theme_mode() != ThemeMode::Cover {
+            return;
+        }
+        self.theme = self
+            .theme_last
+            .as_ref()
+            .map(Theme::from_cache)
+            .unwrap_or_else(Theme::midnight);
+    }
+
+    /// Switch the theme mode (fixed midnight / dynamic MD3 cover / 16-colour
+    /// terminal palette / 256-colour terminal palette).
+    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
+        self.cfg.ui.set_theme_mode(mode);
+        match mode {
+            ThemeMode::Midnight => self.theme = Theme::midnight(),
+            ThemeMode::Terminal16 => self.theme = Theme::terminal16(),
+            ThemeMode::Terminal256 => self.theme = Theme::terminal256(),
+            ThemeMode::Cover => {
+                if let Some(cover) = self.cover_loaded.clone() {
+                    let theme = self.theme_for_cover(&cover.key, cover.accent);
+                    self.theme = theme;
+                    self.persist_theme_last();
+                } else {
+                    self.restore_last_cover_theme();
+                }
+            }
         }
         self.save_config();
-        let msg = if on {
-            if self.cover_loaded.is_some() {
-                format!("主题：跟随封面（主色 #{:02X}{:02X}{:02X}，已校正对比度）", self.theme.accent_rgb.0, self.theme.accent_rgb.1, self.theme.accent_rgb.2)
-            } else {
-                "主题：跟随封面（将在封面加载后生效）".into()
-            }
-        } else {
-            "主题：midnight".into()
-        };
-        self.toast(msg, false);
+        self.toast(format!("主题：{}", mode.label()), false);
+    }
+
+    /// Legacy helper kept for callers/tests: toggles cover-follow vs midnight.
+    pub fn set_follow_cover_theme(&mut self, on: bool) {
+        self.set_theme_mode(if on { ThemeMode::Cover } else { ThemeMode::Midnight });
     }
 
     fn search_editing_guard(&mut self) {
@@ -1750,20 +1824,21 @@ impl App {
             self.cover_loaded = None;
             self.cover_pending = None;
             self.cover_error = None;
-            if self.cfg.ui.follow_cover_theme {
-                self.theme = Theme::midnight();
+            if self.cfg.ui.theme_mode() == ThemeMode::Cover {
+                self.restore_last_cover_theme();
             }
             return;
         };
         if self.cover_pending.as_deref() == Some(reference.as_str()) {
             return;
         }
-        if let Some(hit) = self.cover_cache.get(&reference) {
-            self.cover_loaded = Some(hit.clone());
+        if let Some(hit) = self.cover_cache.get(&reference).cloned() {
+            let accent = hit.accent;
+            self.cover_loaded = Some(hit);
             self.cover_pending = None;
             self.cover_error = None;
-            if self.cfg.ui.follow_cover_theme {
-                self.theme = Theme::from_cover(hit.accent);
+            if self.cfg.ui.theme_mode() == ThemeMode::Cover {
+                self.apply_cover_theme(&reference, accent);
             }
             return;
         }
@@ -1793,19 +1868,19 @@ impl App {
             Ok(cover) => {
                 let accent = cover.accent;
                 let arc = Arc::new(cover);
-                self.cover_cache.insert(key, arc.clone());
+                self.cover_cache.insert(key.clone(), arc.clone());
                 self.cover_loaded = Some(arc);
                 self.cover_error = None;
-                if self.cfg.ui.follow_cover_theme {
-                    self.theme = Theme::from_cover(accent);
+                if self.cfg.ui.theme_mode() == ThemeMode::Cover {
+                    self.apply_cover_theme(&key, accent);
                 }
             }
             Err(e) => {
                 tracing::warn!("cover failed: {e}");
                 self.cover_error = Some(e);
                 self.cover_loaded = None;
-                if self.cfg.ui.follow_cover_theme {
-                    self.theme = Theme::midnight();
+                if self.cfg.ui.theme_mode() == ThemeMode::Cover {
+                    self.restore_last_cover_theme();
                 }
             }
         }
@@ -2513,6 +2588,16 @@ impl App {
     /// Build the choice popup spec for enumerated settings (labels + current).
     fn setting_choice_spec(&self, key: &str) -> Option<SettingChoiceState> {
         let (title, hint, labels, current): (&str, &str, Vec<String>, usize) = match key {
+            "theme" => {
+                let choices = ThemeMode::ALL;
+                let cur = choices.iter().position(|m| *m == self.cfg.ui.theme_mode()).unwrap_or(0);
+                (
+                    "主题模式",
+                    "midnight 固定 / 跟随封面（整体 MD3 动态取色，结果会缓存）/ 16 色终端调色盘 / 256 色终端调色盘",
+                    choices.iter().map(|m| m.label().to_string()).collect(),
+                    cur,
+                )
+            }
             "cover_protocol" => {
                 let choices = [
                     CoverProtocol::Auto,
@@ -2604,6 +2689,10 @@ impl App {
     pub fn apply_setting_choice(&mut self, key: &str, index: usize) {
         self.overlay = None;
         match key {
+            "theme" => {
+                let mode = ThemeMode::from_index(index);
+                self.set_theme_mode(mode);
+            }
             "cover_protocol" => {
                 let choices = [
                     CoverProtocol::Auto,
