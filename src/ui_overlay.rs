@@ -11,13 +11,28 @@ use crate::app::*;
 use crate::theme::Theme;
 use crate::ui::*;
 
+/// Clear an overlay rectangle while also resetting one extra column on each
+/// side. Background pages often contain double-width CJK glyphs; if an overlay
+/// starts in the middle of one (e.g. at odd/even terminal widths), leaving the
+/// leading half behind corrupts the terminal cell grid and can make the popup
+/// border disappear. Clearing the side margins prevents split wide characters.
+fn clear_overlay_rect(frame: &mut Frame, area: Rect, rect: Rect) {
+    let area_right = area.x + area.width;
+    let left = rect.x.saturating_sub(1).max(area.x);
+    let right = (rect.x + rect.width + 1).min(area_right);
+    let expanded = Rect::new(left, rect.y, right.saturating_sub(left), rect.height);
+    frame.render_widget(Clear, expanded);
+    frame.render_widget(Block::default().style(base_style()), expanded);
+    frame.render_widget(Clear, rect);
+}
+
 fn modal(frame: &mut Frame, area: Rect, width: u16, height: u16, title: &str, theme: &Theme) -> Rect {
     let w = width.min(area.width.saturating_sub(4)).max(20);
     let h = height.min(area.height.saturating_sub(2)).max(6);
     let x = area.x + area.width.saturating_sub(w) / 2;
     let y = area.y + area.height.saturating_sub(h) / 2;
     let rect = Rect::new(x, y, w, h);
-    frame.render_widget(Clear, rect);
+    clear_overlay_rect(frame, area, rect);
     let block = Block::bordered()
         .title(Line::styled(format!(" {title} "), Style::default().fg(theme.accent).bg(c_panel()).add_modifier(Modifier::BOLD)))
         .border_style(Style::default().fg(theme.accent).bg(c_panel()))
@@ -1154,7 +1169,7 @@ pub fn render_toast(frame: &mut Frame, app: &mut App, area: Rect) {
     let x = area.x + area.width.saturating_sub(w + 2);
     let y = area.y + 1;
     let rect = Rect::new(x, y, w, h);
-    frame.render_widget(Clear, rect);
+    clear_overlay_rect(frame, area, rect);
     let t = crate::theme::active_theme();
     let (bg, fg) = if toast.error {
         (t.error_container, t.text)

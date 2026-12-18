@@ -2345,3 +2345,50 @@ fn setting_choice_popup_border_is_complete() {
     }
     assert!(bottom.map(|b| b > top + 3).unwrap_or(false), "popup bottom border not found");
 }
+
+#[test]
+fn popup_clears_wide_chars_at_its_side_margins_across_widths() {
+    // Background CJK text is double-width; at widths where the modal starts in
+    // the middle of a wide char, the leftover half corrupts the terminal cell
+    // grid and the popup border disappears. Every width must leave blank cells
+    // immediately outside the left/right border columns and draw all edges.
+    for width in 80u16..=96 {
+        let mut h = Harness::new(false);
+        h.key(KeyCode::Char('8'));
+        h.app.open_setting_choice("viz_style");
+        let (_, cells, w) = h.render_full(width, 24);
+        let sym = |x: u16, y: u16| cell_at(&cells, w, x, y).symbol().to_string();
+        let mut corner = None;
+        for y in 0..24 {
+            for x in 0..w {
+                if sym(x, y) == "┌" {
+                    corner = Some((x, y));
+                    break;
+                }
+            }
+            if corner.is_some() { break; }
+        }
+        let (left, top) = corner.unwrap_or_else(|| panic!("width {width}: missing popup top-left corner"));
+        let right = (left..w)
+            .find(|&x| sym(x, top) == "┐")
+            .unwrap_or_else(|| panic!("width {width}: missing popup top-right corner"));
+        let mut bottom = None;
+        for y in (top + 1)..24 {
+            if sym(left, y) == "└" {
+                bottom = Some(y);
+                break;
+            }
+            assert_eq!(sym(left, y), "│", "width {width}: left border missing at ({left},{y})");
+            assert_eq!(sym(right, y), "│", "width {width}: right border missing at ({right},{y})");
+        }
+        let bottom = bottom.unwrap_or_else(|| panic!("width {width}: missing popup bottom border"));
+        for y in top..=bottom {
+            if left > 0 {
+                assert_eq!(sym(left - 1, y), " ", "width {width}: left margin at ({},{y}) should clear split wide chars", left - 1);
+            }
+            if right + 1 < w {
+                assert_eq!(sym(right + 1, y), " ", "width {width}: right margin at ({},{y}) should clear split wide chars", right + 1);
+            }
+        }
+    }
+}
