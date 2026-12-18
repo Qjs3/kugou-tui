@@ -102,11 +102,10 @@ fn np_lyric_keys(app: &App) -> &'static str {
     vkey(app)
 }
 
-fn np_seek_keys(app: &App) -> &'static str {
-    match app.nav_mode() {
-        NavMode::Hjkl => "←/→",
-        NavMode::Arrows => "H/L",
-    }
+fn np_seek_keys(_app: &App) -> &'static str {
+    // In NowPlaying, h/l are previous/next track (in both nav modes); seek
+    // remains on the arrow keys and the fallback ,/. keys.
+    "←/→"
 }
 
 fn np_volume_keys(app: &App) -> &'static str {
@@ -273,7 +272,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
             if matches!(app.player.state, PlayerState::Error { .. }) {
                 return vec![
                     chip("Space", "重试当前"),
-                    chip("N", "下一首"),
+                    chip("h / l", "上一首/下一首"),
                     chip("Q", "队列"),
                     chip("A", "歌单"),
                     chip("Tab / Esc", "收起"),
@@ -284,6 +283,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
             let vol = np_volume_keys(app);
             vec![
                 chip(lyric, "滚动歌词"),
+                chip("h / l", "上一首/下一首"),
                 chip(seek, "进度 ±5s"),
                 chip("Space", "播放/暂停"),
                 chip(vol, "音量"),

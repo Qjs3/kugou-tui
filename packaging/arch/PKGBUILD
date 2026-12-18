@@ -3,7 +3,7 @@
 # Builds the current repository checkout in ../../ and packages target/release/kgm.
 pkgname=kgm
 pkgver=0.1.0
-pkgrel=6
+pkgrel=7
 pkgdesc="Kugou Music concept TUI client (online QR login, cloud sync, offline mock library)"
 arch=('x86_64' 'aarch64')
 url=""

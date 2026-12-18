@@ -1028,7 +1028,7 @@ fn config_migrates_and_nav_mode_swaps_hjkl_with_arrows() {
     let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
     assert!(saved.contains("nav_mode = \"arrows\""), "F2 persists the mode to config.toml");
 
-    // NowPlaying in arrows mode: Up scrolls lyrics; h/l seek; j/k volume
+    // NowPlaying in arrows mode: Up scrolls lyrics; h/l switch tracks; j/k volume
     h.key(KeyCode::Up);
     assert!(!h.app.lyric.follow, "ArrowUp scrolls lyrics in arrows mode");
     h.key(KeyCode::Char('r'));
@@ -1038,9 +1038,9 @@ fn config_migrates_and_nav_mode_swaps_hjkl_with_arrows() {
     h.app.apply_effects(eff);
     h.pump(20);
     let before = h.app.player.position_ms;
-    h.key(KeyCode::Char('l'));
+    h.key(KeyCode::Char('.'));
     h.pump(20);
-    assert!(h.app.player.position_ms >= before + 4_500, "l seeks forward in arrows mode");
+    assert!(h.app.player.position_ms >= before + 4_500, ". seeks forward in arrows mode");
     let before = h.app.player.position_ms;
     h.app.on_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::SHIFT)); // Shift+h -> -30s
     h.pump(20);
@@ -1813,6 +1813,58 @@ fn downloads_resume_pause_all_buttons_shortcuts_and_mass_download_stays_bounded(
     // Clean up active workers so the test does not leave threads running.
     h.key(KeyCode::Char('p'));
     h.pump(60);
+}
+
+#[test]
+fn now_playing_h_l_switch_tracks_and_replace_p_n() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into(), "s02".into(), "s03".into()], 0, 0);
+    h.pump(350);
+    h.app.navigate(Route::NowPlaying);
+    let _ = h.render(80, 24);
+    let chips = kugou_tui::ui_hints::hint_chips(&h.app);
+    assert!(
+        chips.iter().any(|(k, d)| k.contains("h / l") && d.contains("上一首/下一首")),
+        "NowPlaying hints should show h/l previous/next: {chips:?}"
+    );
+    assert_eq!(h.app.player.current_song_id(), Some("s01"));
+
+    // Default hjkl navigation mode.
+    h.key(KeyCode::Char('l'));
+    h.pump(40);
+    assert_eq!(h.app.player.current_song_id(), Some("s02"), "l = next in NowPlaying (hjkl)");
+    h.key(KeyCode::Char('h'));
+    h.pump(40);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"), "h = previous in NowPlaying (hjkl)");
+    // p/n are swallowed on NowPlaying and must not switch tracks.
+    h.key(KeyCode::Char('n'));
+    h.pump(20);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"), "n should not switch in NowPlaying");
+    h.key(KeyCode::Char('p'));
+    h.pump(20);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"), "p should not switch in NowPlaying");
+
+    // p/n still work as previous/next outside NowPlaying.
+    h.app.navigate(Route::Home);
+    let _ = h.render(80, 24);
+    h.key(KeyCode::Char('n'));
+    h.pump(40);
+    assert_eq!(h.app.player.current_song_id(), Some("s02"), "n still works globally outside NowPlaying");
+    h.key(KeyCode::Char('p'));
+    h.pump(40);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"), "p still works globally outside NowPlaying");
+
+    // Arrow navigation mode: h/l also switch tracks in NowPlaying.
+    h.app.navigate(Route::NowPlaying);
+    h.key(KeyCode::F(2));
+    assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Arrows);
+    let _ = h.render(80, 24);
+    h.key(KeyCode::Char('l'));
+    h.pump(40);
+    assert_eq!(h.app.player.current_song_id(), Some("s02"), "l = next in NowPlaying (arrows mode)");
+    h.key(KeyCode::Char('h'));
+    h.pump(40);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"), "h = previous in NowPlaying (arrows mode)");
 }
 
 // ---------------------------------------------------------------------------

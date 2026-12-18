@@ -357,9 +357,30 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let plain = !shift && !ctrl && !alt;
 
-        // NowPlaying: navigation keys scroll lyrics; Left/Right seek (so both
-        // hjkl and arrows can seek here); Up/Down scroll instead of volume.
+        // NowPlaying: h/l switch tracks (replacing the global p/n bindings on
+        // this page); arrow Left/Right seek; Up/Down (or j/k in hjkl mode)
+        // scroll lyrics.
         if self.route == Route::NowPlaying {
+            match key.code {
+                KeyCode::Char('h') if plain => {
+                    let effects = self.player.prev();
+                    self.apply_effects(effects);
+                    return true;
+                }
+                KeyCode::Char('l') if plain => {
+                    let effects = self.player.next(true);
+                    self.apply_effects(effects);
+                    return true;
+                }
+                // Previous/next moved to h/l on NowPlaying; swallow p/n so the
+                // global player bindings do not also fire here.
+                KeyCode::Char('p') | KeyCode::Char('P') | KeyCode::Char('n') | KeyCode::Char('N')
+                    if !ctrl && !alt =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
             if let Some(dir) = self.nav_dir(&key) {
                 match dir {
                     NavDir::Up | NavDir::Down => {
