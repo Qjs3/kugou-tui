@@ -1,7 +1,7 @@
 //! Application state, navigation, key/mouse routing, overlays and async task
 //! orchestration. Rendering lives in `ui.rs` and never performs I/O.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -206,14 +206,17 @@ pub struct PageRow {
     pub title: String,
     pub subtitle: String,
     pub right: String,
+    /// `Some(checked)` when the page is in multi-select edit mode and this row
+    /// is a selectable song (renders a `[x]` / `[ ]` checkbox).
+    pub check: Option<bool>,
 }
 
 impl PageRow {
     pub fn header(title: impl Into<String>) -> Self {
-        Self { kind: RowKind::Header, title: title.into(), subtitle: String::new(), right: String::new() }
+        Self { kind: RowKind::Header, title: title.into(), subtitle: String::new(), right: String::new(), check: None }
     }
     pub fn selectable(kind: RowKind, title: impl Into<String>, subtitle: impl Into<String>, right: impl Into<String>) -> Self {
-        Self { kind, title: title.into(), subtitle: subtitle.into(), right: right.into() }
+        Self { kind, title: title.into(), subtitle: subtitle.into(), right: right.into(), check: None }
     }
     pub fn is_selectable(&self) -> bool {
         !matches!(self.kind, RowKind::Header)
@@ -237,6 +240,7 @@ pub fn selectable_count(rows: &[PageRow]) -> usize {
 pub enum ConfirmAction {
     DeletePlaylist(String),
     ClearQueue,
+    RemoveSelectedSongs { route: Route, song_ids: Vec<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -263,7 +267,7 @@ pub enum AddFocus {
 
 #[derive(Debug, Clone)]
 pub struct AddToPlaylistState {
-    pub song_id: String,
+    pub song_ids: Vec<String>,
     pub query: String,
     pub cursor: usize,
     pub selected: HashSet<String>,
@@ -276,7 +280,7 @@ pub struct AddToPlaylistState {
 pub struct PlaylistEditorState {
     /// `None` = create, `Some(id)` = edit existing local playlist.
     pub playlist_id: Option<String>,
-    pub then_add_song: Option<String>,
+    pub then_add_songs: Vec<String>,
     pub name: String,
     pub description: String,
     pub tags: String,
@@ -461,6 +465,19 @@ pub struct ListState {
     pub scroll: usize,
 }
 
+/// Multi-select edit mode on playlist detail pages (including Favorites).
+#[derive(Debug, Clone, Default)]
+pub struct SelectionState {
+    pub active: bool,
+    pub selected: BTreeSet<String>,
+}
+
+impl SelectionState {
+    pub fn is_selected(&self, song_id: &str) -> bool {
+        self.selected.contains(song_id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LyricStatus {
     Idle,
@@ -615,6 +632,7 @@ pub struct App {
     pub account: ListState,
     pub detail: ListState,
     pub detail_key: String,
+    pub selection: SelectionState,
     pub community: ListState,
     pub browse: ListState,
     pub downloads_page: ListState,
@@ -860,6 +878,7 @@ impl App {
             account: ListState::default(),
             detail: ListState::default(),
             detail_key: String::new(),
+            selection: SelectionState::default(),
             community: ListState::default(),
             browse: ListState::default(),
             downloads_page: ListState::default(),
@@ -1065,6 +1084,9 @@ impl App {
     }
 
     fn on_route_changed(&mut self) {
+        // Multi-select edit mode belongs to the playlist/favorites page it was
+        // entered on; leaving the page clears it.
+        self.selection = SelectionState::default();
         if let Some(idx) = primary_tab_index(&self.route) {
             self.last_tab = idx;
         }
@@ -3064,7 +3086,7 @@ impl App {
         }
     }
 
-    fn cloud_favorite_changed(&mut self, song_id: &str, now_fav: bool) {
+    pub fn cloud_favorite_changed(&mut self, song_id: &str, now_fav: bool) {
         if !self.cloud_ops_enabled() {
             return;
         }
@@ -3309,6 +3331,154 @@ impl App {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Playlist / Favorites multi-select edit mode
+    // -----------------------------------------------------------------------
+
+    pub fn route_supports_selection(&self) -> bool {
+        matches!(self.route, Route::Favorites | Route::Playlist(_))
+    }
+
+    /// Song ids displayed on the current playlist/favorites page, in order.
+    pub fn current_route_song_ids(&self) -> Vec<String> {
+        let ids: Vec<String> = match &self.route {
+            Route::Favorites => self.library.favorites.clone(),
+            Route::Playlist(pid) => self
+                .find_playlist(pid)
+                .map(|p| p.song_ids.clone())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        ids.into_iter().filter(|id| self.songs.contains_key(id)).collect()
+    }
+
+    /// Selected songs filtered to the current page and returned in page order.
+    pub fn selected_song_ids_in_order(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.current_route_song_ids()
+            .into_iter()
+            .filter(|id| self.selection.selected.contains(id))
+            .filter(|id| seen.insert(id.clone()))
+            .collect()
+    }
+
+    pub fn selection_count(&self) -> usize {
+        self.selected_song_ids_in_order().len()
+    }
+
+    pub fn enter_selection_mode(&mut self) {
+        if !self.selection.active {
+            self.selection.active = true;
+            self.toast(
+                "选择模式：Shift+点击 / Shift+↑↓ / Shift+J/K 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加入歌单 · Esc 退出",
+                false,
+            );
+        }
+    }
+
+    pub fn exit_selection_mode(&mut self) {
+        self.selection = SelectionState::default();
+        self.toast("已退出选择模式", false);
+    }
+
+    pub fn toggle_selection_song(&mut self, song_id: &str) {
+        self.enter_selection_mode();
+        if !self.selection.selected.remove(song_id) {
+            self.selection.selected.insert(song_id.to_string());
+        }
+    }
+
+    pub fn select_all_current_songs(&mut self) {
+        let ids = self.current_route_song_ids();
+        if ids.is_empty() {
+            self.toast("当前列表没有可选择的歌曲", false);
+            return;
+        }
+        self.selection.active = true;
+        self.selection.selected = ids.into_iter().collect();
+        let n = self.selection_count();
+        self.toast(format!("已全选 {n} 首歌曲 · X 移除 · D 下载 · M 加入歌单 · Esc 退出"), false);
+    }
+
+    pub fn open_add_selected_to_playlist(&mut self) {
+        let ids = self.selected_song_ids_in_order();
+        if ids.is_empty() {
+            self.toast("请先选择歌曲（Shift+点击 / Shift+↑↓ 或 Ctrl+A）", false);
+            return;
+        }
+        self.open_add_to_playlist_for(ids);
+    }
+
+    pub fn download_selected_songs(&mut self) {
+        let ids = self.selected_song_ids_in_order();
+        if ids.is_empty() {
+            self.toast("请先选择要下载的歌曲（Shift+点击 / Shift+↑↓ 或 Ctrl+A）", false);
+            return;
+        }
+        let quality = self.player.quality;
+        let mut started = 0usize;
+        let mut skipped = 0usize;
+        for id in &ids {
+            let in_progress = self.downloads.iter().any(|d| {
+                &d.song_id == id
+                    && d.quality == quality
+                    && matches!(d.status, DownloadStatus::Queued | DownloadStatus::Running)
+            });
+            let already_done = self.downloads.iter().any(|d| {
+                &d.song_id == id
+                    && d.quality == quality
+                    && d.status == DownloadStatus::Done
+                    && d.file_path.as_deref().map(|p| Path::new(p).exists()).unwrap_or(false)
+            });
+            if in_progress || already_done {
+                skipped += 1;
+                continue;
+            }
+            self.start_download(id, quality);
+            started += 1;
+        }
+        let msg = if started > 0 {
+            if skipped > 0 {
+                format!("已提交下载 {started} 首歌曲（{}），{skipped} 首已下载/下载中", quality.label())
+            } else {
+                format!("已提交下载 {started} 首歌曲（{}）", quality.label())
+            }
+        } else {
+            "所选歌曲已下载或正在下载中".to_string()
+        };
+        self.toast(msg, false);
+    }
+
+    pub fn open_remove_selected_confirm(&mut self) {
+        let ids = self.selected_song_ids_in_order();
+        if ids.is_empty() {
+            self.toast("请先选择歌曲（Shift+点击 / Shift+↑↓ 或 Ctrl+A）", false);
+            return;
+        }
+        let n = ids.len();
+        match self.route.clone() {
+            Route::Favorites => {
+                self.open_confirm(
+                    "移除歌曲",
+                    &format!("确定将选中的 {n} 首歌曲移出「我喜欢的音乐」吗？此操作会同步取消收藏。"),
+                    ConfirmAction::RemoveSelectedSongs { route: Route::Favorites, song_ids: ids },
+                );
+            }
+            Route::Playlist(pid) => {
+                let Some(p) = self.library.find_playlist(&pid).cloned() else {
+                    self.toast("精选歌单为只读，不能移除歌曲", false);
+                    return;
+                };
+                self.open_confirm(
+                    "移除歌曲",
+                    &format!("确定从歌单「{}」移除选中的 {n} 首歌曲吗？此操作不可撤销。", p.name),
+                    ConfirmAction::RemoveSelectedSongs { route: Route::Playlist(pid), song_ids: ids },
+                );
+            }
+            _ => self.toast("当前页面不支持多选移除", false),
+        }
+    }
+
     /// Interpolated lyric scroll position (in display rows) for smooth
     /// scrolling. `now` is wall-clock time so rendering stays deterministic
     /// enough for tests while still animating in the live event loop.
@@ -3371,11 +3541,18 @@ impl App {
             self.toast("没有可加入歌单的歌曲", false);
             return;
         };
-        if self.library.playlists.is_empty() {
-            // still open the modal; it offers "新建歌单"
+        self.open_add_to_playlist_for(vec![song_id]);
+    }
+
+    pub fn open_add_to_playlist_for(&mut self, mut song_ids: Vec<String>) {
+        let mut seen = HashSet::new();
+        song_ids.retain(|id| seen.insert(id.clone()));
+        if song_ids.is_empty() {
+            self.toast("没有可加入歌单的歌曲", false);
+            return;
         }
         self.overlay = Some(Overlay::AddToPlaylist(AddToPlaylistState {
-            song_id,
+            song_ids,
             query: String::new(),
             cursor: 0,
             selected: HashSet::new(),
@@ -3386,6 +3563,11 @@ impl App {
     }
 
     pub fn open_playlist_editor(&mut self, playlist_id: Option<String>, then_add_song: Option<String>) {
+        let then_add_songs = then_add_song.into_iter().collect::<Vec<_>>();
+        self.open_playlist_editor_for(playlist_id, then_add_songs);
+    }
+
+    pub fn open_playlist_editor_for(&mut self, playlist_id: Option<String>, then_add_songs: Vec<String>) {
         let (name, description, tags, emoji) = if let Some(id) = &playlist_id {
             match self.library.find_playlist(id) {
                 Some(p) => (p.name.clone(), p.description.clone(), p.tags.join(", "), p.emoji.clone()),
@@ -3396,7 +3578,7 @@ impl App {
         };
         self.overlay = Some(Overlay::PlaylistEditor(PlaylistEditorState {
             playlist_id,
-            then_add_song,
+            then_add_songs,
             name,
             description,
             tags,

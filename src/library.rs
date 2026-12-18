@@ -47,6 +47,29 @@ impl Library {
         Ok(now_fav)
     }
 
+    /// Remove several songs from favorites in one atomic save (used by the
+    /// playlist/favorites multi-select edit mode). Returns the ids that were
+    /// actually present and removed.
+    pub fn remove_favorites(&mut self, song_ids: &[String], store: &dyn LibraryStore) -> Result<Vec<String>, String> {
+        let snapshot = self.clone();
+        let before = self.favorites.clone();
+        let wanted: std::collections::HashSet<&str> = song_ids.iter().map(|s| s.as_str()).collect();
+        self.favorites.retain(|id| !wanted.contains(id.as_str()));
+        let mut seen = std::collections::HashSet::new();
+        let removed: Vec<String> = before
+            .into_iter()
+            .filter(|id| wanted.contains(id.as_str()) && seen.insert(id.clone()))
+            .collect();
+        if removed.is_empty() {
+            return Ok(removed);
+        }
+        if let Err(e) = store.save_favorites(&self.favorites) {
+            *self = snapshot;
+            return Err(format!("取消收藏失败，已回滚：{e}"));
+        }
+        Ok(removed)
+    }
+
     /// Record a track start. Most recent first, bounded to 100 entries.
     pub fn record_play(&mut self, song_id: &str, store: &dyn LibraryStore) -> Result<(), String> {
         let snapshot = self.clone();
@@ -115,6 +138,21 @@ impl Library {
         emoji: Option<&str>,
         store: &dyn LibraryStore,
     ) -> Result<String, String> {
+        let songs: Vec<String> = first_song.into_iter().map(str::to_string).collect();
+        self.create_playlist_with_songs(name, description, tags, &songs, emoji, store)
+    }
+
+    /// Create a local playlist seeded with several songs (multi-select "add to
+    /// new playlist" path), preserving order and dropping duplicates.
+    pub fn create_playlist_with_songs(
+        &mut self,
+        name: &str,
+        description: &str,
+        tags: &[String],
+        song_ids: &[String],
+        emoji: Option<&str>,
+        store: &dyn LibraryStore,
+    ) -> Result<String, String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("歌单名称不能为空".into());
@@ -124,9 +162,11 @@ impl Library {
         let seq = self.playlists.len() as u64 + 1;
         let id = format!("local_{now}_{seq}");
         let seed = (name.chars().map(|c| c as usize).sum::<usize>() + seq as usize) % COVER_COLORS.len();
-        let mut song_ids = Vec::new();
-        if let Some(s) = first_song {
-            song_ids.push(s.to_string());
+        let mut songs = Vec::new();
+        for s in song_ids {
+            if !songs.contains(s) {
+                songs.push(s.clone());
+            }
         }
         let playlist = Playlist {
             id: id.clone(),
@@ -139,7 +179,7 @@ impl Library {
                 .filter(|e| !e.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| EMOJIS[seed].to_string()),
-            song_ids,
+            song_ids: songs,
             pinned: false,
             created_at: now,
             updated_at: now,
@@ -262,6 +302,40 @@ impl Library {
             return Err(format!("移出歌单失败，已回滚：{e}"));
         }
         Ok(())
+    }
+
+    /// Remove several songs from a local playlist in one atomic save. Returns
+    /// the ids that were actually present and removed.
+    pub fn remove_many_from_playlist(
+        &mut self,
+        id: &str,
+        song_ids: &[String],
+        store: &dyn LibraryStore,
+    ) -> Result<Vec<String>, String> {
+        let snapshot = self.clone();
+        let wanted: std::collections::HashSet<&str> = song_ids.iter().map(|s| s.as_str()).collect();
+        let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else {
+            return Err("歌单不存在".into());
+        };
+        if !p.is_editable() {
+            return Err("精选歌单不可编辑".into());
+        }
+        let before = p.song_ids.clone();
+        p.song_ids.retain(|s| !wanted.contains(s.as_str()));
+        let mut seen = std::collections::HashSet::new();
+        let removed: Vec<String> = before
+            .into_iter()
+            .filter(|s| wanted.contains(s.as_str()) && seen.insert(s.clone()))
+            .collect();
+        if removed.is_empty() {
+            return Ok(removed);
+        }
+        p.updated_at = now_ts();
+        if let Err(e) = store.save_playlists(&self.playlists) {
+            *self = snapshot;
+            return Err(format!("移出歌单失败，已回滚：{e}"));
+        }
+        Ok(removed)
     }
 
     pub fn find_playlist(&self, id: &str) -> Option<&Playlist> {

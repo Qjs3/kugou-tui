@@ -2610,3 +2610,210 @@ fn dynamic_theme_is_cached_and_restored_on_next_launch() {
     );
     assert_eq!(app2.theme, theme2, "startup should restore the cached dynamic cover palette");
 }
+
+#[test]
+fn playlist_multi_select_edit_mode_keyboard_mouse_hints_and_confirm_remove() {
+    let mut h = Harness::new(true);
+    h.app
+        .library
+        .create_playlist("多选歌单", "", &[], None, h.app.store.as_ref())
+        .unwrap();
+    let pid = h.app.library.playlists[0].id.clone();
+    for sid in ["s01", "s02", "s03"] {
+        h.app
+            .library
+            .add_to_playlist(&pid, sid, h.app.store.as_ref())
+            .unwrap();
+    }
+    h.app.navigate(Route::Playlist(pid.clone()));
+    let _ = h.render(80, 24);
+    assert!(!h.app.selection.active);
+
+    // Shift+Down enters selection mode and selects the starting row + target row.
+    h.key_mod(KeyCode::Down, KeyModifiers::SHIFT);
+    assert!(h.app.selection.active);
+    assert_eq!(h.app.selection_count(), 2);
+    assert!(h.app.selection.is_selected("s01") && h.app.selection.is_selected("s02"));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("选择模式"), "selection header should be visible:\n{s}");
+    assert!(s.contains("[x]") && s.contains("[ ]"), "rows should show checked/unchecked boxes:\n{s}");
+    let hint = bottom_hint(&s);
+    for needle in ["Shift", "Ctrl+A", "X/D/M", "移除", "下载", "加歌单", "Esc", "退出"] {
+        assert!(hint.contains(needle), "selection hint missing {needle:?}: {hint}");
+    }
+    assert!(!hint.contains("F2 导航"), "selection hint bar should use the badge space for edit keys: {hint}");
+
+    // Shift+J adds the next row.
+    h.key_mod(KeyCode::Char('J'), KeyModifiers::SHIFT);
+    assert_eq!(h.app.selection_count(), 3);
+
+    // Shift+click row 2 (s02) toggles it off; a plain click while editing
+    // only moves the cursor and never starts playback.
+    let _ = h.render(80, 24);
+    let row_rect = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PageRow(1))
+        .map(|r| r.rect)
+        .expect("second selectable playlist row");
+    h.app.update(Msg::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: row_rect.x + 3,
+        row: row_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(h.app.selection_count(), 3, "plain click should not toggle selection");
+    assert!(h.app.player.current.is_none(), "plain click in edit mode should not start playback");
+    h.app.update(Msg::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: row_rect.x + 3,
+        row: row_rect.y,
+        modifiers: KeyModifiers::SHIFT,
+    }));
+    assert_eq!(h.app.selection_count(), 2);
+    assert!(h.app.selection.is_selected("s01") && h.app.selection.is_selected("s03"));
+
+    // Ctrl+A selects everything.
+    h.key_mod(KeyCode::Char('a'), KeyModifiers::CONTROL);
+    assert_eq!(h.app.selection_count(), 3);
+
+    // X asks for confirmation; Esc cancels without touching songs or mode.
+    h.key(KeyCode::Char('x'));
+    assert!(matches!(h.app.overlay, Some(Overlay::Confirm { .. })));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("确定从歌单「多选歌单」移除选中的 3 首歌曲"), "{s}");
+    h.key(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    assert!(h.app.selection.active);
+    assert_eq!(h.app.library.find_playlist(&pid).unwrap().song_ids.len(), 3);
+
+    // Confirming removes all selected songs at once.
+    h.key(KeyCode::Char('x'));
+    h.key(KeyCode::Enter);
+    assert!(h.app.overlay.is_none());
+    assert!(h.app.library.find_playlist(&pid).unwrap().song_ids.is_empty());
+    assert_eq!(h.app.selection_count(), 0);
+
+    // Esc leaves selection mode without navigating away from the playlist.
+    h.key(KeyCode::Esc);
+    assert!(!h.app.selection.active);
+    assert_eq!(h.app.route, Route::Playlist(pid));
+}
+
+#[test]
+fn favorites_multi_select_download_add_to_playlist_and_remove_with_confirm() {
+    use kugou_tui::domain::Quality;
+
+    let mut h = Harness::new(true);
+    for sid in ["s01", "s02", "s03"] {
+        h.app.library.toggle_favorite(sid, h.app.store.as_ref()).unwrap();
+    }
+    h.app
+        .library
+        .create_playlist("目标歌单", "", &[], None, h.app.store.as_ref())
+        .unwrap();
+    let target = h.app.library.playlists[0].id.clone();
+    h.app.navigate(Route::Favorites);
+    let _ = h.render(80, 24);
+
+    // Shift+Down selects s01 and s02 on Favorites ("我喜欢的音乐").
+    h.key_mod(KeyCode::Down, KeyModifiers::SHIFT);
+    assert!(h.app.selection.active);
+    assert_eq!(h.app.selection_count(), 2);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("选择模式") && s.contains("[x]"), "{s}");
+
+    // M opens the add-to-playlist overlay in batch mode and adds both songs.
+    h.key(KeyCode::Char('m'));
+    assert!(matches!(h.app.overlay, Some(Overlay::AddToPlaylist(_))));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("已选 2 首歌曲"), "batch add overlay should list selected count:\n{s}");
+    h.key(KeyCode::Char(' ')); // check target playlist
+    h.key(KeyCode::Tab); // -> New
+    h.key(KeyCode::Tab); // -> Confirm
+    h.key(KeyCode::Enter);
+    h.pump(30);
+    assert!(h.app.overlay.is_none());
+    assert_eq!(
+        h.app.library.find_playlist(&target).unwrap().song_ids,
+        vec!["s01".to_string(), "s02".to_string()]
+    );
+    assert!(h.app.selection.active, "selection stays active after adding to a playlist");
+
+    // D queues a download for every selected song.
+    h.key(KeyCode::Char('d'));
+    for sid in ["s01", "s02"] {
+        assert!(
+            h.app.downloads.iter().any(|d| d.song_id == sid && d.quality == Quality::High),
+            "selected song {sid} should have a download task"
+        );
+    }
+    assert!(!h.app.downloads.iter().any(|d| d.song_id == "s03"));
+
+    // M again + new playlist editor also receives all selected songs.
+    h.key(KeyCode::Char('m'));
+    h.key(KeyCode::Tab); // List -> New
+    h.key(KeyCode::Enter); // open editor with both songs
+    assert!(matches!(h.app.overlay, Some(Overlay::PlaylistEditor(_))));
+    for ch in "批量新歌单".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Enter);
+    h.pump(30);
+    assert!(h.app.overlay.is_none());
+    let created = h
+        .app
+        .library
+        .playlists
+        .iter()
+        .find(|p| p.name == "批量新歌单")
+        .expect("new playlist created from selection");
+    assert_eq!(created.song_ids, vec!["s01".to_string(), "s02".to_string()]);
+    assert!(matches!(h.app.route, Route::Playlist(_)), "creating a playlist navigates to it");
+
+    // Back to Favorites and re-enter selection mode for removal.
+    h.app.navigate(Route::Favorites);
+    assert!(!h.app.selection.active, "route change exits selection mode");
+    let _ = h.render(80, 24);
+    h.key(KeyCode::Char('g'));
+    h.key_mod(KeyCode::Down, KeyModifiers::SHIFT);
+    assert_eq!(h.app.selection_count(), 2);
+
+    // X on Favorites removes selected songs from favorites after confirmation.
+    h.key(KeyCode::Char('x'));
+    assert!(matches!(h.app.overlay, Some(Overlay::Confirm { .. })));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("移出「我喜欢的音乐」") && s.contains("2 首"), "{s}");
+    h.key(KeyCode::Enter);
+    h.pump(30);
+    assert!(!h.app.library.is_favorite("s01"));
+    assert!(!h.app.library.is_favorite("s02"));
+    assert!(h.app.library.is_favorite("s03"));
+    assert_eq!(h.app.selection_count(), 0);
+
+    // Esc exits selection mode and restores normal Favorites navigation.
+    h.key(KeyCode::Esc);
+    assert!(!h.app.selection.active);
+    assert_eq!(h.app.route, Route::Favorites);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(!s.contains("[x]") && !s.contains("选择模式 ·"), "{s}");
+    assert!(!bottom_hint(&s).contains("Ctrl+A"), "selection hints should be gone: {}", bottom_hint(&s));
+}
+
+#[test]
+fn selection_mode_shift_navigation_works_in_arrows_mode() {
+    let mut h = Harness::new(false);
+    for sid in ["s01", "s02"] {
+        h.app.library.toggle_favorite(sid, h.app.store.as_ref()).unwrap();
+    }
+    h.app.navigate(Route::Favorites);
+    h.key(KeyCode::F(2)); // arrows navigation mode
+    assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Arrows);
+    let _ = h.render(80, 24);
+    h.key_mod(KeyCode::Down, KeyModifiers::SHIFT);
+    assert!(h.app.selection.active);
+    assert_eq!(h.app.selection_count(), 2);
+    h.key(KeyCode::Esc);
+    assert!(!h.app.selection.active);
+}

@@ -93,6 +93,13 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("p / e / x", "选中本地歌单后：置顶 / 编辑（重命名·简介·标签·封面表情）/ 删除（确认后乐观更新）"),
         Key("A", "把当前歌曲（或主内容区选中的歌曲）加入歌单：搜索、Space 勾选、Tab 到确认、Enter"),
         Key("E / X / P", "歌单详情页：编辑 / 删除 / 置顶（仅自己的歌单）· Delete 把选中歌曲移出歌单"),
+        Header("歌单 / 我喜欢的音乐 · 多选编辑模式"),
+        Key("Shift+点击 / Shift+↑↓ / Shift+J/K", "进入选择模式并多选（Shift+点击已选行可取消；Shift+方向键会加选当前与目标行）"),
+        Key("Ctrl+A", "全选当前歌单 / 我喜欢的音乐中的全部歌曲"),
+        Key("X / Delete", "移除选中歌曲（先弹出确认框；我喜欢的音乐会取消收藏并同步云端）"),
+        Key("D", "下载选中的全部歌曲（使用当前音质）"),
+        Key("M", "把选中的全部歌曲加入歌单（可多选目标歌单或新建歌单）"),
+        Key("Esc", "退出选择模式（不返回上一页）"),
         Key("Enter /→", "「＋ 新建歌单」「帮助」等动作项仍需 Enter / Right 触发"),
         Header("搜索"),
         Key("/", "聚焦搜索框；输入自动搜索（200ms 防抖），Enter 提交并记入历史"),
@@ -354,7 +361,20 @@ fn render_queue_drawer(frame: &mut Frame, app: &mut App, area: Rect, state: Queu
 // ---------------------------------------------------------------------------
 
 fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: AddToPlaylistState) {
-    let song_title = app.songs.get(&state.song_id).map(|s| s.title.clone()).unwrap_or_else(|| state.song_id.clone());
+    let song_line = if state.song_ids.len() <= 1 {
+        let sid = state.song_ids.first().cloned().unwrap_or_default();
+        let song_title = app.songs.get(&sid).map(|s| s.title.clone()).unwrap_or(sid);
+        format!("歌曲：{song_title}")
+    } else {
+        let names: Vec<String> = state
+            .song_ids
+            .iter()
+            .take(3)
+            .map(|sid| app.songs.get(sid).map(|s| s.title.clone()).unwrap_or_else(|| sid.clone()))
+            .collect();
+        let more = if state.song_ids.len() > 3 { format!(" 等 {} 首", state.song_ids.len()) } else { String::new() };
+        format!("已选 {} 首歌曲：{}{more}", state.song_ids.len(), names.join("、"))
+    };
     let inner = modal(frame, area, 68, 16, "加入歌单", &app.theme);
     if inner.height < 8 {
         return;
@@ -365,7 +385,7 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
     // Song line
     frame.render_widget(
         Paragraph::new(Line::styled(
-            truncate_display(&format!("歌曲：{song_title}"), w),
+            truncate_display(&song_line, w),
             Style::default().fg(theme.accent2).bg(c_panel()).add_modifier(Modifier::BOLD),
         )),
         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -483,7 +503,7 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
     let tip = if state.focus == AddFocus::Confirm {
         "确认加入：Enter 执行；失败会逐项回滚并提示".to_string()
     } else if state.focus == AddFocus::New {
-        "新建歌单：Enter 打开编辑弹层，创建后自动加入当前歌曲".to_string()
+        "新建歌单：Enter 打开编辑弹层，创建后自动加入所选歌曲".to_string()
     } else {
         format!("已选 {} 个歌单 · Shift+Tab 回到搜索 · 点击歌单行可直接勾选", state.selected.len())
     };
@@ -498,7 +518,7 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
 // ---------------------------------------------------------------------------
 
 fn render_playlist_editor(frame: &mut Frame, app: &mut App, area: Rect, state: PlaylistEditorState) {
-    let title = if state.playlist_id.is_some() { "编辑歌单" } else if state.then_add_song.is_some() { "新建歌单并加入歌曲" } else { "新建歌单" };
+    let title = if state.playlist_id.is_some() { "编辑歌单" } else if !state.then_add_songs.is_empty() { "新建歌单并加入歌曲" } else { "新建歌单" };
     let inner = modal(frame, area, 66, 16, title, &app.theme);
     if inner.height < 12 {
         return;

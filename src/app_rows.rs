@@ -232,11 +232,23 @@ impl App {
     }
 
     pub fn favorites_rows(&self) -> Vec<PageRow> {
-        self.library
-            .favorites
-            .iter()
-            .filter_map(|id| self.song_row(id, None))
-            .collect()
+        let mut rows = Vec::new();
+        if self.selection.active && !self.library.favorites.is_empty() {
+            let n = self.library.favorites.iter().filter(|id| self.selection.is_selected(id)).count();
+            rows.push(PageRow::header(format!(
+                "选择模式 · 已选 {n}/{} 首 · Shift+点击/↑↓ 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出",
+                self.library.favorites.len()
+            )));
+        }
+        for id in &self.library.favorites {
+            if let Some(mut row) = self.song_row(id, None) {
+                if self.selection.active {
+                    row.check = Some(self.selection.is_selected(id));
+                }
+                rows.push(row);
+            }
+        }
+        rows
     }
 
     pub fn queue_rows(&self) -> Vec<PageRow> {
@@ -261,21 +273,30 @@ impl App {
         let Some(p) = self.find_playlist(id) else {
             return vec![PageRow::header("歌单不存在或已被删除")];
         };
+        let selected_n = p.song_ids.iter().filter(|sid| self.selection.is_selected(sid)).count();
         let mut rows = vec![
             PageRow::header(format!("{} {}", p.emoji, p.name)),
             PageRow::header(if p.description.is_empty() { "（暂无简介）".to_string() } else { format!("简介：{}", p.description) }),
-            PageRow::header(format!(
-                "标签：{} · {} 首{}   [e 编辑 · x 删除 · p 置顶 · Del 移出歌曲]",
+        ];
+        if self.selection.active {
+            rows.push(PageRow::header(format!("选择模式 · 已选 {selected_n}/{} 首", p.song_ids.len())));
+            rows.push(PageRow::header("Shift+点击/↑↓ 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出"));
+        } else {
+            rows.push(PageRow::header(format!(
+                "标签：{} · {} 首{}   [e 编辑 · x 删除 · p 置顶 · Del 移出歌曲 · Shift 多选]",
                 if p.tags.is_empty() { "无".into() } else { p.tags.join(" / ") },
                 p.song_ids.len(),
                 if p.is_editable() { "" } else { " · 精选歌单（只读）" }
-            )),
-        ];
+            )));
+        }
         if p.song_ids.is_empty() {
             rows.push(PageRow::header("这个歌单还是空的 · 在别处选中歌曲按 A 即可加入"));
         }
         for sid in &p.song_ids {
-            if let Some(row) = self.song_row(sid, None) {
+            if let Some(mut row) = self.song_row(sid, None) {
+                if self.selection.active {
+                    row.check = Some(self.selection.is_selected(sid));
+                }
                 rows.push(row);
             }
         }

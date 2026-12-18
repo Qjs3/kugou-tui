@@ -920,9 +920,18 @@ pub fn row_line(row: &PageRow, selected: bool, width: usize, theme: &Theme, hove
         _ => {}
     }
 
-    let right = truncate_display(&row.right, inner / 3);
+    let check_w = if row.check.is_some() { 4 } else { 0 };
+    if let Some(checked) = row.check {
+        let check_style = Style::default()
+            .fg(if checked { theme.accent } else { c_dim() })
+            .bg(base_bg)
+            .add_modifier(Modifier::BOLD);
+        spans.push(Span::styled(if checked { "[x] " } else { "[ ] " }, check_style));
+    }
+    let content_inner = inner.saturating_sub(check_w);
+    let right = truncate_display(&row.right, content_inner / 3);
     let rw = sw(&right);
-    let left_w = inner.saturating_sub(if rw > 0 { rw + 2 } else { 0 });
+    let left_w = content_inner.saturating_sub(if rw > 0 { rw + 2 } else { 0 });
     let title_full = sw(&row.title);
     let sub_full = sw(&row.subtitle);
     let has_sub = sub_full > 0;
@@ -957,7 +966,7 @@ pub fn row_line(row: &PageRow, selected: bool, width: usize, theme: &Theme, hove
         spans.push(Span::styled(right, right_style));
     }
     // Account for wide-char rounding so the selection background fills the row.
-    let total_w = 2 + left_w + if rw > 0 { rw + 2 } else { 0 };
+    let total_w = 2 + check_w + left_w + if rw > 0 { rw + 2 } else { 0 };
     if total_w < width {
         spans.push(Span::styled(" ".repeat(width - total_w), Style::default().bg(base_bg)));
     }

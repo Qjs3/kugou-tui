@@ -30,7 +30,10 @@ pub fn render_hint_bar(frame: &mut Frame, app: &mut App, area: Rect, _content_ar
         NavMode::Arrows => " F2 导航:方向键 ",
     };
     let badge_w = sw(badge) as u16;
-    let show_badge = area.width >= 60 && badge_w + 10 < area.width;
+    let selection_hints = app.selection.active && app.overlay.is_none() && app.route_supports_selection();
+    // In multi-select edit mode the hint bar prioritises the edit keys; the
+    // mode badge yields the space so every action stays visible at 80 columns.
+    let show_badge = !selection_hints && area.width >= 60 && badge_w + 10 < area.width;
     let left_w = if show_badge { area.width - badge_w } else { area.width };
     let left_rect = Rect::new(area.x, area.y, left_w, 1);
     let budget = left_w as usize;
@@ -256,6 +259,15 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
         FocusPane::Content => {}
     }
 
+    if app.selection.active && app.route_supports_selection() {
+        return vec![
+            chip("Shift 点击", "多选"),
+            chip("Ctrl+A", "全选"),
+            chip("X/D/M", "移除/下载/加歌单"),
+            chip("Esc", "退出"),
+        ];
+    }
+
     match &app.route {
         Route::NowPlaying => {
             if matches!(app.player.state, PlayerState::Error { .. }) {
@@ -325,11 +337,20 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
             chip(h, "切页签"),
             chip("Esc", "返回"),
         ],
+        Route::Favorites => vec![
+            chip(v, "选择"),
+            chip("Enter", "播放"),
+            chip("Shift", "点击/↑↓ 多选"),
+            chip("X / Del", "取消收藏"),
+            chip("A", "加入歌单"),
+            chip(h, "切页签"),
+        ],
         Route::Playlist(id) => {
             if app.library.find_playlist(id).is_some() {
                 vec![
                     chip(v, "选择"),
                     chip("Enter", "播放"),
+                    chip("Shift", "点击/↑↓ 多选"),
                     chip("E / X / P", "编辑/删除/置顶"),
                     chip("Del", "移出歌单"),
                     chip("A", "加入歌单"),
@@ -339,6 +360,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
                 vec![
                     chip(v, "选择"),
                     chip("Enter", "播放"),
+                    chip("Shift", "点击/↑↓ 多选"),
                     chip(h, "切页签"),
                     chip("Esc", "返回"),
                 ]

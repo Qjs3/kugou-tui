@@ -36,6 +36,13 @@ impl App {
             return;
         }
 
+        // Esc exits playlist/Favorites multi-select mode before any page
+        // navigation shortcut (an open overlay above still takes priority).
+        if key.code == KeyCode::Esc && self.selection.active {
+            self.exit_selection_mode();
+            return;
+        }
+
         // Focus-specific handlers may consume the key first.
         if self.focus == FocusPane::Sidebar && self.handle_sidebar_key(key) {
             return;
@@ -385,6 +392,41 @@ impl App {
 
         let route = self.route.clone();
 
+        // Playlist / Favorites multi-select edit mode.
+        if self.route_supports_selection() {
+            if ctrl && matches!(key.code, KeyCode::Char('a') | KeyCode::Char('A')) {
+                self.select_all_current_songs();
+                return true;
+            }
+            if let Some(delta) = self.selection_shift_delta(&key) {
+                self.selection_shift_move(delta);
+                return true;
+            }
+            if self.selection.active {
+                if key.code == KeyCode::Delete {
+                    self.open_remove_selected_confirm();
+                    return true;
+                }
+                if plain {
+                    match key.code {
+                        KeyCode::Char('x') => {
+                            self.open_remove_selected_confirm();
+                            return true;
+                        }
+                        KeyCode::Char('d') => {
+                            self.download_selected_songs();
+                            return true;
+                        }
+                        KeyCode::Char('m') => {
+                            self.open_add_selected_to_playlist();
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
         // Page-level shortcuts before list navigation.
         if let KeyCode::Char(c) = key.code {
             let lower = c.to_ascii_lowercase();
@@ -539,6 +581,50 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// Shift + ↑/↓ / J/K on playlist/Favorites pages: keyboard multi-select.
+    fn selection_shift_delta(&self, key: &KeyEvent) -> Option<i64> {
+        if !key_shift(key) || key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+            return None;
+        }
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => Some(1),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => Some(-1),
+            _ => None,
+        }
+    }
+
+    fn selection_shift_move(&mut self, delta: i64) {
+        let rows = self.current_rows();
+        let count = selectable_count(&rows);
+        if count == 0 {
+            return;
+        }
+        let song_at = |rows: &[PageRow], ordinal: usize| -> Option<String> {
+            selected_row_index(rows, ordinal).and_then(|idx| match &rows[idx].kind {
+                RowKind::Song(id) => Some(id.clone()),
+                _ => None,
+            })
+        };
+        let mut state = self.current_list_state();
+        let cur = state.sel.min(count - 1);
+        let was_active = self.selection.active;
+        if !was_active {
+            self.enter_selection_mode();
+        }
+        if let Some(id) = song_at(&rows, cur) {
+            self.selection.selected.insert(id);
+        }
+        let next = (cur as i64 + delta).clamp(0, count as i64 - 1) as usize;
+        if next != cur {
+            state.sel = next;
+            clamp_list(&mut state, &rows);
+            self.store_list_state(state);
+        }
+        if let Some(id) = song_at(&rows, next) {
+            self.selection.selected.insert(id);
+        }
     }
 
     fn handle_global_key(&mut self, key: KeyEvent) {
@@ -1137,8 +1223,8 @@ impl App {
                     }
                     AddFocus::New => {
                         if key.code == KeyCode::Enter {
-                            let song_id = state.song_id.clone();
-                            self.open_playlist_editor(None, Some(song_id));
+                            let song_ids = state.song_ids.clone();
+                            self.open_playlist_editor_for(None, song_ids);
                             return;
                         }
                     }
@@ -1515,6 +1601,32 @@ impl App {
                 self.queue_page = ListState::default();
                 self.toast("播放队列已清空", false);
             }
+            ConfirmAction::RemoveSelectedSongs { route, song_ids } => match route {
+                Route::Favorites => match self.library.remove_favorites(&song_ids, self.store.as_ref()) {
+                    Ok(removed) => {
+                        for id in &removed {
+                            self.selection.selected.remove(id);
+                            self.cloud_favorite_changed(id, false);
+                        }
+                        self.clamp_current_selection();
+                        self.toast(format!("已从「我喜欢的音乐」移除 {} 首歌曲", removed.len()), false);
+                    }
+                    Err(e) => self.toast(e, true),
+                },
+                Route::Playlist(pid) => match self.library.remove_many_from_playlist(&pid, &song_ids, self.store.as_ref()) {
+                    Ok(removed) => {
+                        for id in &removed {
+                            let title = self.songs.get(id).map(|s| s.title.clone()).unwrap_or_else(|| id.clone());
+                            self.cloud_song_removed_from_playlist(&pid, id, &title);
+                            self.selection.selected.remove(id);
+                        }
+                        self.clamp_current_selection();
+                        self.toast(format!("已从歌单移除 {} 首歌曲", removed.len()), false);
+                    }
+                    Err(e) => self.toast(e, true),
+                },
+                _ => {}
+            },
         }
     }
 
@@ -1547,10 +1659,10 @@ impl App {
                 }
             }
         } else {
-            match self.library.create_playlist_full(&state.name, &state.description, &tags, state.then_add_song.as_deref(), emoji, self.store.as_ref()) {
+            match self.library.create_playlist_with_songs(&state.name, &state.description, &tags, &state.then_add_songs, emoji, self.store.as_ref()) {
                 Ok(id) => {
                     self.overlay = None;
-                    let msg = if state.then_add_song.is_some() { "已创建歌单并加入歌曲" } else { "歌单已创建" };
+                    let msg = if !state.then_add_songs.is_empty() { "已创建歌单并加入歌曲" } else { "歌单已创建" };
                     self.toast(msg, false);
                     self.cloud_playlist_created(&id);
                     self.sidebar_clamp();
@@ -1577,28 +1689,38 @@ impl App {
         let mut added = 0usize;
         let mut existed = 0usize;
         let mut errors = Vec::new();
-        let mut added_ids: Vec<String> = Vec::new();
-        for id in ids {
-            match self.library.add_to_playlist(&id, &state.song_id, self.store.as_ref()) {
-                Ok(true) => {
-                    added += 1;
-                    added_ids.push(id);
+        let mut added_pairs: Vec<(String, String)> = Vec::new();
+        for id in &ids {
+            for song_id in &state.song_ids {
+                match self.library.add_to_playlist(id, song_id, self.store.as_ref()) {
+                    Ok(true) => {
+                        added += 1;
+                        added_pairs.push((id.clone(), song_id.clone()));
+                    }
+                    Ok(false) => existed += 1,
+                    Err(e) => errors.push(e),
                 }
-                Ok(false) => existed += 1,
-                Err(e) => errors.push(e),
             }
         }
-        for id in &added_ids {
-            self.cloud_song_added_to_playlist(id, &state.song_id);
+        for (id, song_id) in &added_pairs {
+            self.cloud_song_added_to_playlist(id, song_id);
         }
         if errors.is_empty() {
             self.overlay = None;
             let mut parts = Vec::new();
             if added > 0 {
-                parts.push(format!("已加入 {added} 个歌单"));
+                if state.song_ids.len() > 1 {
+                    parts.push(format!("已加入 {added} 首歌曲到 {} 个歌单", ids.len()));
+                } else {
+                    parts.push(format!("已加入 {added} 个歌单"));
+                }
             }
             if existed > 0 {
-                parts.push(format!("{existed} 个歌单中已存在"));
+                if state.song_ids.len() > 1 {
+                    parts.push(format!("{existed} 项已存在"));
+                } else {
+                    parts.push(format!("{existed} 个歌单中已存在"));
+                }
             }
             self.toast(parts.join("，"), false);
         } else {
@@ -1652,7 +1774,7 @@ impl App {
                 {
                     return;
                 }
-                self.handle_hit(region, ev.column);
+                self.handle_hit(region, ev.column, ev.modifiers);
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 self.dragging_progress = false;
@@ -1711,7 +1833,7 @@ impl App {
         self.apply_effects(effects);
     }
 
-    fn handle_hit(&mut self, region: HitRegion, col: u16) {
+    fn handle_hit(&mut self, region: HitRegion, col: u16, modifiers: KeyModifiers) {
         let action = region.action.clone();
         match action {
             HitAction::SidebarToggle => {
@@ -1794,14 +1916,33 @@ impl App {
                 if self.route == Route::Search {
                     self.search.editing = false;
                     self.search.sel = sel;
+                    self.activate_selected_row();
                 } else {
                     let mut state = self.current_list_state();
                     state.sel = sel;
                     let rows = self.current_rows();
                     clamp_list(&mut state, &rows);
                     self.store_list_state(state);
+                    if self.route_supports_selection() {
+                        let shift = modifiers.contains(KeyModifiers::SHIFT);
+                        if shift {
+                            let song_id = selected_row_index(&rows, sel).and_then(|idx| match &rows[idx].kind {
+                                RowKind::Song(id) => Some(id.clone()),
+                                _ => None,
+                            });
+                            if let Some(song_id) = song_id {
+                                self.toggle_selection_song(&song_id);
+                            }
+                            return;
+                        }
+                        // While editing with the mouse, a plain click only
+                        // moves the cursor; it does not start playback.
+                        if self.selection.active {
+                            return;
+                        }
+                    }
+                    self.activate_selected_row();
                 }
-                self.activate_selected_row();
             }
             HitAction::SearchTab(kind) => {
                 if self.search.kind != kind {
@@ -1896,11 +2037,11 @@ impl App {
             (Overlay::AddToPlaylist(mut state), "add_new") => {
                 state.focus = AddFocus::New;
                 self.overlay = Some(Overlay::AddToPlaylist(state));
-                let song_id = match &self.overlay {
-                    Some(Overlay::AddToPlaylist(s)) => s.song_id.clone(),
+                let song_ids = match &self.overlay {
+                    Some(Overlay::AddToPlaylist(s)) => s.song_ids.clone(),
                     _ => return,
                 };
-                self.open_playlist_editor(None, Some(song_id));
+                self.open_playlist_editor_for(None, song_ids);
             }
             (Overlay::AddToPlaylist(_), "add_confirm") => self.confirm_add_to_playlist(),
             (Overlay::AddToPlaylist(_), "add_close") | (Overlay::Help { .. }, "help_close") | (Overlay::Confirm { .. }, "confirm_no") => {
