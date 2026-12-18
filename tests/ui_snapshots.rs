@@ -36,6 +36,8 @@ impl Harness {
         let provider = Arc::new(MockProvider::new(tmp.path().join("audio")));
         let (tx, rx) = mpsc::channel::<Msg>();
         let mut cfg = Config::default();
+        // Tests use the deterministic offline Mock provider explicitly.
+        cfg.provider.kind = kugou_tui::config::ProviderKind::Mock;
         // deterministic cover behaviour independent of the terminal that runs tests
         cfg.ui.cover_protocol = CoverProtocol::Tile;
         cfg.lyrics.show_translation = true;
@@ -743,7 +745,10 @@ fn help_confirm_and_settings_flows() {
         h.key(KeyCode::Char('j'));
     }
     h.key(KeyCode::Enter);
-    // Tile -> Ascii in the cover protocol cycle
+    // Enumerated settings open a popup; currently Tile (index 3), Down -> Ascii.
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingChoice(_))));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
     assert_eq!(h.app.cfg.ui.cover_protocol, CoverProtocol::Ascii);
     assert!(h.app.paths.config_file.exists());
     // viz toggle via settings on Mock backend
@@ -1336,11 +1341,16 @@ fn mouse_hover_highlights_buttons_rows_and_respects_overlays_and_toggle() {
     h.move_mouse(qx, reg.rect.y);
     assert_eq!(h.app.hover_action, Some(HitAction::PlayQueue));
 
-    // nav_mode setting cycles and persists too
+    // nav_mode opens a choice popup, selection persists, and keyboard applies it.
     assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Hjkl);
     h.app.activate_setting("nav_mode");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingChoice(_))));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
     assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Arrows);
     h.app.activate_setting("nav_mode");
+    h.key(KeyCode::Char('k'));
+    h.key(KeyCode::Enter);
     assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Hjkl);
 }
 
@@ -1534,17 +1544,25 @@ fn visualizer_styles_render_bars_braille_and_blocks() {
         .count();
     assert!(block_count > 10, "expected coloured block cells, found {block_count}");
 
-    // settings: style row cycles and persists; fps row resizes the emission interval
-    h.app.activate_setting("viz_style"); // blocks -> bars
+    // settings popup: choose style options and persist; fps option resizes emission interval
+    h.app.activate_setting("viz_style");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingChoice(_))));
+    let s_popup = plain_lines(&h.render(100, 30));
+    assert!(s_popup.contains("bar") || s_popup.contains("Braille") || s_popup.contains("braille"), "style popup should list options:\n{s_popup}");
+    h.app.apply_setting_choice("viz_style", 0); // blocks -> bars
     assert_eq!(h.app.cfg.visualizer.style, "bars");
-    h.app.activate_setting("viz_style"); // bars -> braille
+    h.app.activate_setting("viz_style");
+    h.app.apply_setting_choice("viz_style", 1); // bars -> braille
     assert_eq!(h.app.cfg.visualizer.style, "braille");
     let rows = h.app.settings_rows();
     assert!(rows.iter().any(|r| matches!(&r.kind, RowKind::Setting(id) if id == "viz_style") && r.right.contains("Braille")));
-    // fps cycles 15 -> 20 -> 30 -> 10 and sends ConfigureViz to the audio thread
+    // fps choice popup: 15 -> 20 -> 30
     h.app.activate_setting("viz_fps");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingChoice(_))));
+    h.app.apply_setting_choice("viz_fps", 2);
     assert_eq!(h.app.cfg.visualizer.fps, 20);
     h.app.activate_setting("viz_fps");
+    h.app.apply_setting_choice("viz_fps", 3);
     assert_eq!(h.app.cfg.visualizer.fps, 30);
     h.pump(150);
     h.app.toggle_visualizer();
@@ -1956,6 +1974,8 @@ fn quality_switch_reloads_same_track_at_same_position_without_duplicate_recent()
     assert_eq!(h.app.player.quality, Quality::High);
     let before = h.app.player.position_ms;
     h.app.activate_setting("quality");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingChoice(_))));
+    h.app.apply_setting_choice("quality", 2);
     assert_eq!(h.app.player.quality, Quality::Lossless);
     assert!(matches!(h.app.player.state, PlayerState::Loading { .. }), "quality change reloads immediately");
     h.pump(400);
@@ -1973,7 +1993,8 @@ fn quality_switch_reloads_same_track_at_same_position_without_duplicate_recent()
     h.key(KeyCode::Char(' '));
     assert_eq!(h.app.player.state, PlayerState::Paused);
     h.key(KeyCode::F(2)); // switch to arrows mode for fun; quality action is mode independent
-    h.app.activate_setting("quality"); // Lossless -> Standard
+    h.app.activate_setting("quality");
+    h.app.apply_setting_choice("quality", 0); // Lossless -> Standard
     assert_eq!(h.app.player.quality, Quality::Standard);
     h.pump(400);
     assert_eq!(h.app.player.state, PlayerState::Paused, "paused track must stay paused after quality reload");
@@ -2008,6 +2029,8 @@ fn settings_text_input_and_restart_settings_work() {
     // Switching the provider/audio backend persists config and requests restart.
     let before = h.app.cfg.provider.kind;
     h.app.activate_setting("provider_kind");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingChoice(_))));
+    h.app.apply_setting_choice("provider_kind", 1);
     assert_eq!(h.app.cfg.provider.kind, before.next());
     assert!(h.app.restart_requested);
     assert!(h.app.paths.config_file.exists());
@@ -2159,5 +2182,132 @@ fn settings_has_dedicated_debug_section() {
     for id in ["audio_backend", "audio_mpv_bin", "audio_mpv_ao", "audio_mpv_extra_args", "audio_ffmpeg_bin", "provider_session_file", "sync_url", "sync_token", "data_dir"] {
         assert!(after_ids.contains(&id.to_string()), "{id} should be inside Debug section; after={after_ids:?}");
         assert!(!before_ids.contains(&id.to_string()), "{id} should not be before Debug");
+    }
+}
+
+#[test]
+fn nowplaying_split_setting_opens_popup_and_scales_with_window() {
+    use kugou_tui::config::NowPlayingSplit;
+    use kugou_tui::ui_nowplaying::now_playing_left_width;
+    assert_eq!(now_playing_left_width(80, NowPlayingSplit::Auto), 28);
+    assert_eq!(now_playing_left_width(80, NowPlayingSplit::Fixed), 28);
+    assert_eq!(now_playing_left_width(140, NowPlayingSplit::Auto), 49);
+    assert_eq!(now_playing_left_width(140, NowPlayingSplit::Fixed), 46);
+    assert_eq!(now_playing_left_width(140, NowPlayingSplit::Cover), 62);
+    assert_eq!(now_playing_left_width(140, NowPlayingSplit::Lyrics), 39);
+    assert!(now_playing_left_width(200, NowPlayingSplit::Auto) > now_playing_left_width(140, NowPlayingSplit::Auto), "dynamic split must keep growing with the window");
+
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(400);
+    h.app.navigate(Route::NowPlaying);
+    h.app.activate_setting("nowplaying_split");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingChoice(_))), "split setting should open a choice popup");
+    let popup = plain_lines(&h.render(140, 40));
+    assert!(popup.contains("播放页分栏比例"));
+    assert!(popup.contains("封面优先") && popup.contains("歌词优先") && popup.contains("自适应"));
+    // Choose "封面优先" via keyboard (current is Auto index 0 -> Down -> Enter)
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.cfg.ui.nowplaying_split, NowPlayingSplit::Cover);
+    let s = plain_lines(&h.render(140, 40));
+    let row = s.lines().nth(2).unwrap_or("");
+    let divider = row.chars().position(|c| c == '│').expect("nowplaying divider") as u16;
+    assert_eq!(divider, now_playing_left_width(140, NowPlayingSplit::Cover));
+    // Switch to fixed width and verify the divider stays at the legacy 46 columns.
+    h.app.apply_setting_choice("nowplaying_split", NowPlayingSplit::Fixed.index());
+    let s = plain_lines(&h.render(140, 40));
+    let row = s.lines().nth(2).unwrap_or("");
+    let divider = row.chars().position(|c| c == '│').expect("nowplaying divider") as u16;
+    assert_eq!(divider, now_playing_left_width(140, NowPlayingSplit::Fixed));
+}
+
+#[test]
+fn lyric_hover_underlines_only_text_and_clears_beyond_text() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(450);
+    h.app.navigate(Route::NowPlaying);
+    let (text, cells, w) = h.render_full(100, 32);
+    let lines: Vec<&str> = text.lines().collect();
+    let y = lines
+        .iter()
+        .position(|l| l.contains("Night gently covers the harbor"))
+        .expect("translation lyric row") as u16;
+    let hit = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::LyricRow(0) && r.rect.y == y)
+        .cloned()
+        .expect("lyric row hit region");
+    // The hit region covers only the centered text, not the full row width.
+    assert!(hit.rect.x > 40, "lyric text is centered to the right: {:?}", hit.rect);
+    assert!(hit.rect.x + hit.rect.width < 90, "hit region must not span the whole row: {:?}", hit.rect);
+    let old_cells = cells;
+    // Ensure there is no lingering underline before hovering.
+    for x in 0..w {
+        assert!(!old_cells[y as usize * w as usize + x as usize].modifier.contains(Modifier::UNDERLINED));
+    }
+    // Hover over the text: underline appears on text characters but not leading padding.
+    h.move_mouse(hit.rect.x + 1, y);
+    assert_eq!(h.app.hover_action, Some(HitAction::LyricRow(0)));
+    let (_, cells_h, w) = h.render_full(100, 32);
+    let mut underlined_in_text = false;
+    for x in 0..w {
+        let c = cell_at(&cells_h, w, x, y);
+        if x < hit.rect.x {
+            assert!(!c.modifier.contains(Modifier::UNDERLINED), "padding before lyric text must not be underlined at x={x}");
+        }
+        if x >= hit.rect.x && x < hit.rect.x + hit.rect.width && c.modifier.contains(Modifier::UNDERLINED) {
+            underlined_in_text = true;
+        }
+    }
+    assert!(underlined_in_text, "hovered lyric text should be underlined");
+    // Moving the cursor to the right empty side of the same row clears the hover.
+    h.move_mouse(99, y);
+    assert_eq!(h.app.hover_action, None, "hover must clear when leaving the text toward the right edge");
+    h.app.dirty = true;
+    let (_, cells_after, w) = h.render_full(100, 32);
+    for x in 0..w {
+        assert!(!cell_at(&cells_after, w, x, y).modifier.contains(Modifier::UNDERLINED), "underline must disappear at x={x}");
+    }
+}
+
+#[test]
+fn taller_bars_and_larger_prev_next_click_targets() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(350);
+    // Bottom player bar: 4 rows (hairline + info + progress + controls) above last hint row.
+    let s = plain_lines(&h.render(80, 24));
+    let lines: Vec<&str> = s.lines().collect();
+    assert_eq!(lines.len(), 24);
+    assert_eq!(lines[1].trim_end(), "─".repeat(80), "2-row top bar should include a hairline on row 2");
+    assert!(lines[19].trim_end().chars().all(|c| c == '─'), "player bar top hairline expected at row 20: {:?}", lines[19]);
+    assert!(lines[20].contains("夜航船"), "player bar info row should be row 21: {:?}", lines[20]);
+    // Prev/next song buttons in the bottom bar have 1 extra cell padding on each side (width 3).
+    for action in [HitAction::PlayPrev, HitAction::PlayNext] {
+        let r = h
+            .app
+            .hit_regions
+            .iter()
+            .find(|r| r.action == action && r.rect.y == 22)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing bottom bar hit region for {action:?}"));
+        assert_eq!(r.rect.width, 3, "{action:?} click target should be 3 cells wide");
+    }
+    // NowPlaying transport row prev/next also 3 cells wide.
+    h.app.navigate(Route::NowPlaying);
+    let _ = h.render(80, 24);
+    for action in [HitAction::PlayPrev, HitAction::PlayNext] {
+        let r = h
+            .app
+            .hit_regions
+            .iter()
+            .find(|r| r.action == action)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing NowPlaying hit region for {action:?}"));
+        assert_eq!(r.rect.width, 3, "NowPlaying {action:?} click target should be 3 cells wide");
     }
 }

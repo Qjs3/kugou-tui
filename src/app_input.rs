@@ -1241,6 +1241,44 @@ impl App {
                 }
                 _ => {}
             },
+            Overlay::SettingChoice(mut st) => {
+                let n = st.labels.len();
+                match key.code {
+                    KeyCode::Esc => {
+                        self.overlay = None;
+                        return;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if n > 0 {
+                            st.selected = (st.selected + 1).min(n - 1);
+                        }
+                        self.overlay = Some(Overlay::SettingChoice(st));
+                        return;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        st.selected = st.selected.saturating_sub(1);
+                        self.overlay = Some(Overlay::SettingChoice(st));
+                        return;
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        st.selected = 0;
+                        self.overlay = Some(Overlay::SettingChoice(st));
+                        return;
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        st.selected = n.saturating_sub(1);
+                        self.overlay = Some(Overlay::SettingChoice(st));
+                        return;
+                    }
+                    KeyCode::Enter => {
+                        self.overlay = Some(Overlay::SettingChoice(st.clone()));
+                        self.apply_setting_choice(&st.key, st.selected);
+                        return;
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::SettingChoice(st));
+            }
             Overlay::SettingInput(mut st) => {
                 match key.code {
                     KeyCode::Esc => {
@@ -1799,6 +1837,13 @@ impl App {
                 }
                 self.overlay = Some(Overlay::AddToPlaylist(state));
             }
+            Overlay::SettingChoice(mut st) => {
+                if i < st.labels.len() {
+                    st.selected = i;
+                    self.overlay = Some(Overlay::SettingChoice(st.clone()));
+                    self.apply_setting_choice(&st.key, i);
+                }
+            }
             Overlay::PlaylistEditor(mut state) => {
                 if i < 4 {
                     state.focus = i;
@@ -1896,6 +1941,7 @@ impl App {
             }
             (Overlay::Login(_), "login_logout") => self.logout_auth(),
             (Overlay::Login(_), "login_close") => self.overlay = None,
+            (Overlay::SettingChoice(_), "setting_choice_close") => self.overlay = None,
             (Overlay::SettingInput(_), "setting_input_submit") => self.submit_setting_input(),
             (Overlay::SettingInput(_), "setting_input_cancel") => self.overlay = None,
             (Overlay::CommentEditor(_), "comment_submit") => self.submit_comment(),

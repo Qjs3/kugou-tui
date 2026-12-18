@@ -144,6 +144,7 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
     );
     let mut compositor = KittyCompositor::new();
     let mut last_tick = Instant::now();
+    let mut force_cover_reemit = false;
 
     let result = (|| -> Result<(), String> {
         loop {
@@ -157,7 +158,12 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
                 match ev {
                     Event::Key(key) => app.update(Msg::Key(key)),
                     Event::Mouse(mouse) => app.update(Msg::Mouse(mouse)),
-                    Event::Resize(_, _) => app.update(Msg::Resize),
+                    Event::Resize(_, _) => {
+                        app.update(Msg::Resize);
+                        // Kitty drops/reflows graphics on terminal resize; force
+                        // the compositor to re-send the cover at the new geometry.
+                        force_cover_reemit = true;
+                    }
                     Event::FocusLost => app.update(Msg::FocusLost),
                     _ => {}
                 }
@@ -175,6 +181,14 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
             }
             if app.dirty || got {
                 terminal.draw(|frame| crate::ui::render(frame, &mut app)).map_err(|e| format!("绘制失败: {e}"))?;
+                if force_cover_reemit {
+                    force_cover_reemit = false;
+                    if let Some(bytes) = compositor.invalidate() {
+                        let backend = terminal.backend_mut();
+                        let _ = backend.write_all(&bytes);
+                        let _ = backend.flush();
+                    }
+                }
                 let desired = app.cover_plan.clone();
                 if let Some(bytes) = compositor.sync(desired.as_ref()) {
                     let backend = terminal.backend_mut();

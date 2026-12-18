@@ -119,18 +119,19 @@ fn sqlite_meta_and_in_memory_open() {
 fn config_defaults_roundtrip() {
     let cfg = Config::default();
     let text = cfg.to_toml_string();
-    assert!(text.contains("version = 2"));
+    assert!(text.contains("version = 3"));
     assert!(text.contains("[playback]"));
     assert!(text.contains("nav_mode = \"hjkl\""));
     assert!(text.contains("mouse_hover = true"));
     let parsed = Config::from_toml_str(&text).unwrap();
-    assert_eq!(parsed.version, 2);
+    assert_eq!(parsed.version, 3);
     assert_eq!(parsed.ui.nav_mode, NavMode::Hjkl);
     assert!(parsed.ui.mouse_hover);
     assert_eq!(parsed.ui.cover_protocol, CoverProtocol::Auto);
     assert_eq!(parsed.playback.mode, PlayMode::RepeatAll);
     assert_eq!(parsed.lyrics.show_translation, true);
-    assert_eq!(parsed.provider.kind, ProviderKind::Mock);
+    assert_eq!(parsed.provider.kind, ProviderKind::Kugou);
+    assert_eq!(parsed.ui.nowplaying_split, NowPlayingSplit::Auto);
 }
 
 #[test]
@@ -146,14 +147,15 @@ mode = "shuffle"
 type = "mock"
 "#;
     let cfg = Config::from_toml_str(old).unwrap();
-    assert_eq!(cfg.version, 2);
+    assert_eq!(cfg.version, 3);
     assert_eq!(cfg.ui.nav_mode, NavMode::Hjkl);
     assert!(cfg.ui.mouse_hover);
     assert!(cfg.ui.sidebar_collapsed);
     assert_eq!(cfg.ui.cover_protocol, CoverProtocol::Halfblock);
     assert_eq!(cfg.playback.volume, 33);
     assert_eq!(cfg.playback.mode, PlayMode::Shuffle);
-    assert_eq!(cfg.provider.kind, ProviderKind::Mock);
+    // v0->v3 migration: old default `mock` provider becomes online `kugou`.
+    assert_eq!(cfg.provider.kind, ProviderKind::Kugou);
     // defaults filled for missing sections
     assert_eq!(cfg.playback.quality, Quality::High);
     assert_eq!(cfg.audio.backend, AudioBackendKind::Auto);
@@ -209,13 +211,18 @@ follow_cover_theme = false
 volume = 55
 "#;
     let migrated = Config::from_toml_str(v1).unwrap();
-    assert_eq!(migrated.version, 2);
+    assert_eq!(migrated.version, 3);
     assert_eq!(migrated.ui.nav_mode, NavMode::Hjkl);
     assert!(migrated.ui.mouse_hover);
     assert_eq!(migrated.playback.volume, 55);
+    assert_eq!(migrated.provider.kind, ProviderKind::Kugou);
 
-    // v3 is still rejected as newer than supported.
-    assert!(Config::from_toml_str("version = 3\n").is_err());
+    // An explicit v3 `mock` choice is respected (no re-migration).
+    let mock_v3 = Config::from_toml_str("version = 3\n[provider]\nkind = \"mock\"\n").unwrap();
+    assert_eq!(mock_v3.provider.kind, ProviderKind::Mock);
+
+    // v4 is still rejected as newer than supported.
+    assert!(Config::from_toml_str("version = 4\n").is_err());
 }
 
 #[test]

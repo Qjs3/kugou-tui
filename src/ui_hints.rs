@@ -185,6 +185,11 @@ fn overlay_chips(app: &App) -> Vec<(String, String)> {
             chip("Esc", "取消"),
         ],
         Overlay::Share(_) => vec![chip("Enter", "复制文案（OSC52）"), chip("Esc", "关闭")],
+        Overlay::SettingChoice(_) => vec![
+            chip(v, "选择"),
+            chip("Enter / 点击", "应用选项"),
+            chip("Esc", "取消"),
+        ],
         Overlay::SettingInput(_) => vec![
             chip("输入", "编辑配置值"),
             chip("Ctrl+U", "清空"),

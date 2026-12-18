@@ -1,8 +1,8 @@
 # kgm 配置示例（复制到 $XDG_CONFIG_HOME/kugou-tui/config.toml 或 --config 指定）
 # 提示：所有配置都可以直接在 TUI 的「设置」页（按 8）分类修改，改完自动保存；
 #       无需启动参数或手动编辑本文件。本文件仅作为参考/备份。
-# 缺失字段会自动使用默认值；version 用于配置迁移（当前为 2）。
-version = 2
+# 缺失字段会自动使用默认值；version 用于配置迁移（当前为 3）。
+version = 3
 
 [ui]
 # 侧边栏折叠：宽屏（>=110 列）在 24 列完整导航 / 4 列图标轨间切换；
@@ -22,6 +22,8 @@ follow_cover_theme = false
 nav_mode = "hjkl"
 # 鼠标悬停在按钮 / 页签 / 列表行 / 侧边栏 / 歌词行 / 进度条时高亮
 mouse_hover = true
+# 正在播放页分栏：auto（动态约 35%）| cover（封面优先约 44%）| lyrics（歌词优先约 28%）| fixed（旧版固定 28-46 列）
+nowplaying_split = "auto"
 
 [playback]
 volume = 70
@@ -59,9 +61,9 @@ mpv_extra_args = ""
 ffmpeg_bin = ""
 
 [provider]
-# mock（离线 Mock 曲库）| kugou（酷狗在线：真实扫码登录、搜索播放、云端歌单与「我喜欢」同步）
-# 注意：在线模式会自动使用酷狗云端同步；Mock 模式无账号，使用本地共享目录
-kind = "mock"
+# kugou（默认，酷狗在线：真实扫码登录、搜索播放、云端歌单与「我喜欢」同步）
+# mock（离线 Mock 曲库演示；可在设置页随时切换）
+kind = "kugou"
 # 酷狗会话文件路径；留空则使用 $KUGOU_SESSION_FILE 或 <data_dir>/kugou_session.json
 # kugou_session_file = "/home/you/.local/share/kugou-tui/kugou_session.json"
 

@@ -5,7 +5,6 @@ use chrono::TimeZone;
 
 use crate::app::*;
 use crate::config::ProviderKind;
-use crate::cover::effective_protocol;
 use crate::domain::*;
 use crate::social;
 
@@ -559,6 +558,12 @@ impl App {
                 self.theme.name
             ),
             if self.cfg.ui.follow_cover_theme { "跟随封面" } else { "midnight" }.to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("nowplaying_split".into()),
+            "播放页分栏比例",
+            "封面（左栏）与歌词（右栏）随窗口宽度动态缩放；可选 自适应 / 封面优先 / 歌词优先 / 固定宽度（旧版）",
+            self.cfg.ui.nowplaying_split.label().to_string(),
         ));
         rows.push(PageRow::selectable(
             RowKind::Setting("sidebar_collapsed".into()),
@@ -1209,11 +1214,10 @@ impl App {
 
     pub fn activate_setting(&mut self, id: &str) {
         match id {
-            "cover_protocol" => {
-                self.cfg.ui.cover_protocol = self.cfg.ui.cover_protocol.next();
-                self.cover_protocol = effective_protocol(self.cfg.ui.cover_protocol, self.kitty_env, self.truecolor);
-                self.save_config();
-                self.toast(format!("封面协议：{}（生效：{}）", self.cfg.ui.cover_protocol.label(), self.cover_protocol.label()), false);
+            "cover_protocol" => self.open_setting_choice("cover_protocol"),
+            "theme" => {
+                let on = !self.cfg.ui.follow_cover_theme;
+                self.set_follow_cover_theme(on);
             }
             "sidebar_collapsed" => {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
@@ -1222,7 +1226,8 @@ impl App {
                 self.sidebar_clamp();
                 self.toast(format!("侧边栏默认状态：{}", if self.sidebar_collapsed { "折叠" } else { "展开" }), false);
             }
-            "nav_mode" => self.cycle_nav_mode(),
+            "nowplaying_split" => self.open_setting_choice("nowplaying_split"),
+            "nav_mode" => self.open_setting_choice("nav_mode"),
             "mouse_hover" => {
                 self.cfg.ui.mouse_hover = !self.cfg.ui.mouse_hover;
                 if !self.cfg.ui.mouse_hover {
@@ -1232,16 +1237,7 @@ impl App {
                 self.save_config();
                 self.toast(format!("鼠标悬停高亮：{}", if self.cfg.ui.mouse_hover { "开" } else { "关" }), false);
             }
-            "theme" => {
-                let on = !self.cfg.ui.follow_cover_theme;
-                self.set_follow_cover_theme(on);
-            }
-            "play_mode" => {
-                let effects = self.player.cycle_mode();
-                self.apply_effects(effects);
-                self.cfg.playback.mode = self.player.mode;
-                self.save_config();
-            }
+            "play_mode" => self.open_setting_choice("play_mode"),
             "volume_minus" | "volume_plus" => {
                 let delta = if id == "volume_minus" { -5 } else { 5 };
                 let effects = self.player.adjust_volume(delta);
@@ -1267,61 +1263,11 @@ impl App {
                 self.toast(format!("歌词偏移：{} ms（正值让歌词更晚出现）", self.cfg.lyrics.offset_ms), false);
             }
             "viz" => self.toggle_visualizer(),
-            "viz_fps" => {
-                self.cfg.visualizer.fps = match self.cfg.visualizer.fps {
-                    0..=10 => 15,
-                    11..=15 => 20,
-                    16..=20 => 30,
-                    _ => 10,
-                };
-                self.save_config();
-                self.sync_audio_viz();
-                self.toast(format!("可视化帧率上限：{} fps（已应用到音频线程）", self.cfg.visualizer.fps), false);
-            }
-            "viz_style" => {
-                let next = self.next_viz_style().to_string();
-                self.cfg.visualizer.style = next;
-                self.save_config();
-                self.toast(format!("可视化样式：{}", self.viz_style_label()), false);
-            }
-            "quality" => {
-                let was_playing = matches!(self.player.state, PlayerState::Playing | PlayerState::Buffering);
-                let had_track = self.player.current.is_some()
-                    && matches!(self.player.state, PlayerState::Playing | PlayerState::Paused | PlayerState::Buffering);
-                let pos = self.player.position_ms;
-                let effects = self.player.cycle_quality();
-                self.apply_effects(effects);
-                self.cfg.playback.quality = self.player.quality;
-                self.save_config();
-                // Re-resolve the stream at the same position so the new quality
-                // takes effect immediately instead of waiting for the next track.
-                if had_track {
-                    let eff = self.player.reload_current(pos, was_playing);
-                    self.apply_effects(eff);
-                    let label = self.player.quality.label();
-                    self.toast(format!("音质切换为 {label}：正在从 {} 重新加载当前歌曲", fmt_ms(pos)), false);
-                }
-            }
-            "speed" => {
-                let next = match self.player.speed {
-                    s if s < 0.9 => 1.0,
-                    s if s < 1.1 => 1.25,
-                    s if s < 1.4 => 1.5,
-                    s if s < 1.9 => 2.0,
-                    _ => 0.75,
-                };
-                let effects = self.player.set_speed(next);
-                self.apply_effects(effects);
-                self.cfg.playback.speed = self.player.speed;
-                self.save_config();
-                self.toast(format!("倍速：{:.2}x", self.player.speed), false);
-            }
-            "provider_kind" => {
-                self.cfg.provider.kind = self.cfg.provider.kind.next();
-                self.save_config();
-                self.toast(format!("曲库模式：{} · 正在重启应用…", self.cfg.provider.kind.label()), false);
-                self.restart_requested = true;
-            }
+            "viz_fps" => self.open_setting_choice("viz_fps"),
+            "viz_style" => self.open_setting_choice("viz_style"),
+            "quality" => self.open_setting_choice("quality"),
+            "speed" => self.open_setting_choice("speed"),
+            "provider_kind" => self.open_setting_choice("provider_kind"),
             "provider_session_file" => {
                 let cur = self.cfg.provider.kugou_session_file.clone().unwrap_or_default();
                 self.open_setting_input(
@@ -1353,12 +1299,7 @@ impl App {
                 );
             }
             "cloud_sync_now" => self.sync_now(),
-            "audio_backend" => {
-                self.cfg.audio.backend = self.cfg.audio.backend.next();
-                self.save_config();
-                self.toast(format!("音频后端：{} · 正在重启应用…", self.cfg.audio.backend.label()), false);
-                self.restart_requested = true;
-            }
+            "audio_backend" => self.open_setting_choice("audio_backend"),
             "audio_mpv_bin" => {
                 let cur = self.cfg.audio.mpv_bin.clone();
                 self.open_setting_input(

@@ -306,6 +306,13 @@ impl KittyCompositor {
     pub fn clear_escape(&mut self) -> Option<Vec<u8>> {
         self.sync(None)
     }
+
+    /// Forget the current placement after a terminal resize: Kitty clears or
+    /// reflows graphics on resize, so the next `sync(Some(...))` must re-emit
+    /// the image even if the computed geometry happens to be unchanged.
+    pub fn invalidate(&mut self) -> Option<Vec<u8>> {
+        self.current.take().map(|old| kitty_delete(old.id))
+    }
 }
 
 #[cfg(test)]
@@ -347,6 +354,28 @@ mod tests {
         let s = String::from_utf8(kitty_transmit_and_place(1, b"abc", 2, 1, 0)).unwrap();
         assert!(s.contains("m=0;"));
         assert_eq!(s.matches("\x1b_G").count(), 1);
+    }
+
+    #[test]
+    fn compositor_reemits_after_invalidate_for_resize() {
+        let mut c = KittyCompositor::new();
+        let p = KittyPlacement {
+            key: "np:cover:10x5".into(),
+            png: b"\x89PNG fake".to_vec(),
+            cols: 10,
+            rows: 5,
+            x: 2,
+            y: 2,
+        };
+        let first = c.sync(Some(&p)).expect("first emission");
+        assert!(first.windows(3).any(|w| w == b"a=T"));
+        assert!(c.sync(Some(&p)).is_none(), "same placement is deduped");
+        // After a resize the terminal may have discarded the image; invalidate
+        // forces a fresh delete + transmit even with identical geometry.
+        let del = c.invalidate().expect("delete escape on invalidate");
+        assert!(String::from_utf8_lossy(&del).contains("a=d"));
+        let again = c.sync(Some(&p)).expect("re-emitted after resize");
+        assert!(again.windows(3).any(|w| w == b"a=T"));
     }
 
     #[test]

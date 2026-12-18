@@ -21,10 +21,12 @@ cargo run --release
 # 2) 所有配置都在 TUI 内：按 8 打开「设置」，分类修改后自动保存：
 #    外观与封面 / 导航与交互 / 播放与音质 / 歌词与可视化 /
 #    曲库与在线账号 / 云同步 / 每日 VIP / 调试（Debug） / 帮助与退出
-#    · 在线模式：设置 → 曲库与在线账号 → 曲库/账号模式 切到「酷狗在线」，自动重启
+#    · 默认曲库为「酷狗在线」（v2 旧配置的 mock 会自动迁移为 kugou；可在设置页切回 Mock）
+#    · 枚举型选项（封面协议/导航模式/播放模式/音质/倍速/可视化样式帧率/曲库模式/音频后端/播放页分栏/...）
+#      按 Enter 打开选项弹窗选择，不再循环点击；开关型选项（主题跟随/翻译/悬停/可视化开关/...）仍直接切换
 #    · 音频后端、mpv/ffmpeg 路径、会话文件、自定义同步端点：设置 → 调试（Debug），自动重启
-#    · 封面协议/主题/音量/播放模式/倍速/音质/歌词偏移/可视化/同步地址/令牌 等全部可在设置页操作
-#    · 在线模式下按 0 显示酷狗登录二维码，扫码后即可搜索播放并同步云端歌单与「我喜欢」
+#    · 播放页分栏比例（自适应/封面优先/歌词优先/固定宽度）在外观与封面中设置
+#    · 按 0 显示酷狗登录二维码，扫码后即可搜索播放并同步云端歌单与「我喜欢」
 
 # 3) 无声演示：设置页 → 调试（Debug）→ 音频后端切到「Mock（模拟）」（或临时用旧参数 --audio mock）
 # 4) 无音频设备时：设置页 → 调试（Debug）→ mpv 音频输出填 null（或临时 KGM_MPV_AO=null）
@@ -34,7 +36,7 @@ cargo run --release
 cargo run --release -- --config ./config.example.toml --data-dir /tmp/kgm-data
 cargo run --release -- --print-config
 
-# 6) 自动化测试（148 个测试通过；mpv smoke 与真实酷狗联网测试默认 ignored）
+# 6) 自动化测试（152 个测试通过；mpv smoke 与真实酷狗联网测试默认 ignored）
 cargo test
 KGM_MPV_AO=null cargo test --test mpv_smoke -- --ignored --nocapture   # 可选：真实 mpv 冒烟
 
@@ -55,7 +57,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 4. `V` 开可视化（Mock 后端）、`T` 或 `Y` 或点击右下角「译文」按钮切换歌词翻译、`←/→` 5 秒、`Shift+←/→` 30 秒、`J/K` 手动滚歌词（暂停跟随，`R` 恢复）、鼠标点歌词跳转；自动跟随时歌词会逐行平滑滚动。
 5. `A` 加入歌单（弹层里 Space 勾选、Tab 到「确认加入」、Enter；也可以新建歌单并同时加入），`F` 红心，`Q` 队列抽屉。
 6. `9` 打开账号页 → `Enter`「登录演示账号（Mock）」→ 自动走一遍 e-cells 每日 VIP 领取流程（查记录 → 领取 → 等待 1s → 升级概念版 VIP），状态持久化 + 当日去重。
-7. 在线模式：按 `8` → 曲库与在线账号 → 将「曲库 / 账号模式」切到「酷狗在线」（自动重启；也可临时启动时加 `--provider kugou`）；按 `/` 搜索任意在线歌曲 → `Enter` 播放；按 `0` 直接显示酷狗登录二维码（已登录时打开个人资料；也可 `9` 进账号页选「登录」或「扫码登录」）→ 终端显示真二维码（半块字符渲染，80×24 也可完整显示）→ 打开酷狗 App「扫一扫」并确认 → 每 2 秒自动检查，成功自动关闭弹层并保存会话；过期按 `R` 刷新。
+7. 在线模式（默认）：启动后即为「酷狗在线」（可在设置页切回 Mock）；按 `/` 搜索任意在线歌曲 → `Enter` 播放；按 `0` 直接显示酷狗登录二维码（已登录时打开个人资料；也可 `9` 进账号页选「登录」或「扫码登录」）→ 终端显示真二维码（半块字符渲染，80×24 也可完整显示）→ 打开酷狗 App「扫一扫」并确认 → 每 2 秒自动检查，成功自动关闭弹层并保存会话；过期按 `R` 刷新。
 
 ---
 
@@ -107,7 +109,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 - **分类浏览 / 推荐首页 / 新专辑 / 相似推荐 / 标签排序（P1）**：新增 `Browse` 页（侧边栏「分类浏览」或 `B`）：标签筛选行按 `Enter` 在「全部 → 各标签」间循环，排序行按 `Enter` 在 默认/标题/时长/歌手 间循环，歌曲行播放；首页新增「新专辑」「相似推荐」（共享标签 ×2、同歌手 ×3、同专辑 ×1 打分取前 4）与「探索 → 分类浏览」入口。测试覆盖标签循环与过滤、四种排序、首页新区块、相似度约束，以及搜索框内输入 `b` 不误触页面切换。
 - **音质热切换 / 预加载（P1 完善）**：设置页「音质」切换后立即在当前进度重新解析并加载当前歌曲（不新增最近播放记录，暂停状态保持暂停）；MockProvider 音源解析与音频缓存物化继续复用，新增下一首预加载。
 - **后台控制接口（P1）**：新增 `src/media_controls.rs`：`MediaControls` trait（`update_now_playing`、`poll_commands`、`backend_name`）、`MediaCommand`、默认 `NoopMediaControls`（终端下直接省略）与测试/参考适配器 `RecordingMediaControls`；桌面端可据此接入 MPRIS / Windows SMTC / macOS Now Playing，不影响 `Player` 核心。
-- **在线模式（真实酷狗）**：`--provider kugou` 下账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 尽量生成最小二维码矩阵（37×37 或 41×41），用 Unicode 半块字符 + 白色静区在终端渲染（80×24 使用全宽白底紧凑面板并把状态显示在右侧静区之外，≥30 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。**酷狗云端同步**已接通：启动/登录自动拉取「我喜欢」和自建歌单，红心/歌单增删等操作异步回写云端，账号页「☁ 酷狗云端同步」可手动双向同步；在线歌曲元数据持久化到 SQLite `songs` 表。**封面**：`cover_protocol = "auto"` 自动检测终端：Kitty（`KITTY_WINDOW_ID` / `TERM` 含 kitty 等）使用 Kitty 像素图（已在真实 kitty 0.51 中截图验证大图与底部栏缩略图），其他终端使用 Unicode 半块真实图像（不依赖 `COLORTERM` 探测、不会退化成纯色块）。在线酷狗封面多为 JPEG，`cover::decode_cover` 会统一转成 PNG 再走 Kitty `f=100` 传输，修复了 Mock 封面正常而在线封面在 Kitty 下不显示的问题。设置页可显式切换 `auto / kitty / halfblock / tile / ascii / off`。**设置页**：按 `8` 打开，分类覆盖全部配置项，字符串项（会话文件 / 同步地址与令牌 / mpv 与 ffmpeg 路径 / mpv 参数）用弹层输入编辑；切换曲库模式、音频后端或 mpv/ffmpeg 路径会自动重启应用应用新配置。其余外部依赖（真实短信/邮箱登录、在线专辑/歌手/榜单、公共线上社区、MPRIS D-Bus、真实账号下的 VIP 领取实测）仍未完成，见第 6 节。
+- **在线模式（真实酷狗，默认开启）**：账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 尽量生成最小二维码矩阵（37×37 或 41×41），用 Unicode 半块字符 + 白色静区在终端渲染（80×24 使用全宽白底紧凑面板并把状态显示在右侧静区之外，≥30 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。**酷狗云端同步**已接通：启动/登录自动拉取「我喜欢」和自建歌单，红心/歌单增删等操作异步回写云端，账号页「☁ 酷狗云端同步」可手动双向同步；在线歌曲元数据持久化到 SQLite `songs` 表。**封面**：`cover_protocol = "auto"` 自动检测终端：Kitty（`KITTY_WINDOW_ID` / `TERM` 含 kitty 等）使用 Kitty 像素图（已在真实 kitty 0.51 中截图验证大图与底部栏缩略图），其他终端使用 Unicode 半块真实图像（不依赖 `COLORTERM` 探测、不会退化成纯色块）。在线酷狗封面多为 JPEG，`cover::decode_cover` 会统一转成 PNG 再走 Kitty `f=100` 传输，修复了 Mock 封面正常而在线封面在 Kitty 下不显示的问题。设置页可显式切换 `auto / kitty / halfblock / tile / ascii / off`。**设置页**：按 `8` 打开，分类覆盖全部配置项，字符串项（会话文件 / 同步地址与令牌 / mpv 与 ffmpeg 路径 / mpv 参数）用弹层输入编辑；切换曲库模式、音频后端或 mpv/ffmpeg 路径会自动重启应用应用新配置。其余外部依赖（真实短信/邮箱登录、在线专辑/歌手/榜单、公共线上社区、MPRIS D-Bus、真实账号下的 VIP 领取实测）仍未完成，见第 6 节。
 
 P2 中依赖远端服务的部分（真实托管云同步/线上评论关注）需要外部接口与授权，当前以上述本地实现 + 接口预留交付。
 
@@ -504,11 +506,13 @@ pub trait AudioBackend: Send {
 
 ## 10. 配置
 
+> 界面细节：顶部栏 2 行（含底部分隔线），底部播放条 4 行（分隔线 + 信息 / 进度 / 控制）；上一首/下一首按钮左右各加 1 格点击区（3 列宽）。终端缩放后 Kitty 封面会由合成器强制失效并重发，不会因缩放消失。歌词悬浮下划线只覆盖歌词文字本身，鼠标移出文字或窗口右侧即消失。
+
 **所有配置都可以直接在 TUI 中修改**：按 `8` 进入「设置」页，按分类编辑并自动保存到 `$XDG_CONFIG_HOME/kugou-tui/config.toml`：
 
 | 分类 | 包含项 |
 |---|---|
-| 外观与封面 | 封面协议（auto/kitty/halfblock/tile/ascii/off）、主题模式（midnight / 跟随封面整体界面 MD3 取色 + WCAG 校验）、侧边栏默认折叠 |
+| 外观与封面 | 封面协议（选项弹窗）、主题模式（midnight / 跟随封面整体界面 MD3 取色 + WCAG 校验，开关直接切换）、播放页分栏比例（自适应 35% / 封面优先 44% / 歌词优先 28% / 旧版固定 28–46 列，随窗口动态调整）、侧边栏默认折叠 |
 | 导航与交互 | 导航键模式（hjkl / 方向键）、鼠标悬停高亮 |
 | 播放与音质 | 播放模式、音量 ±5%、音质（标准/高品/无损，热切换）、倍速、启动时恢复播放 |
 | 歌词与可视化 | 双语歌词、歌词偏移 ±100ms、可视化开关/样式/帧率上限 |
@@ -518,14 +522,15 @@ pub trait AudioBackend: Send {
 | **调试（Debug）** | 独立技术分区：音频后端（自动/mpv/Mock）、mpv 路径 / --ao / 额外参数、ffmpeg 路径、酷狗会话文件路径、自定义同步 URL / Bearer 令牌、配置与数据路径（字符串项均为弹层输入） |
 | 帮助与退出 | 快捷键与帮助、保存并退出 |
 
-字符串配置项通过弹层输入（`Enter` 保存、`Ctrl+U` 清空、`Esc` 取消）；切换曲库/音频后端或工具路径会自动在进程内重启应用使新配置生效。命令行 `--provider` / `--audio`、环境变量仍兼容（仅作为可选快捷方式 / 未填写配置项时的回退），但不再是必需。
+枚举型设置（封面协议、导航模式、播放模式、音质、倍速、可视化样式/帧率、曲库模式、音频后端、播放页分栏比例）按 `Enter` 打开选项弹窗（`j/k` 或方向键选择，`Enter` 或鼠标点击应用，`Esc` 取消），不再每次 Enter 循环所有选项；开关型设置（跟随封面主题、双语歌词、鼠标悬停、恢复播放、可视化开关、自动领取 VIP、侧边栏折叠）仍直接切换。字符串配置项通过输入弹层（`Enter` 保存、`Ctrl+U` 清空、`Esc` 取消）；切换曲库/音频后端或工具路径会自动在进程内重启应用使新配置生效。命令行 `--provider` / `--audio`、环境变量仍兼容（仅作为可选快捷方式 / 未填写配置项时的回退），但不再是必需。
 
 配置文件仍可在需要时手动查看/备份，见 `config.example.toml`（字段带注释）。关键项：
 
 ```toml
-version = 2
+version = 3
 # [ui]
 cover_protocol = "auto"     # auto（Kitty 优先，否则半块）| kitty | halfblock | tile | ascii | off
+nowplaying_split = "auto"   # auto（动态 35%）| cover（44%）| lyrics（28%）| fixed（旧版 28-46 列）
 theme = "midnight"          # midnight | cover（实际由 follow_cover_theme 控制）
 follow_cover_theme = false  # 跟随封面主色（WCAG 对比度校验）
 nav_mode = "hjkl"           # hjkl | arrows（F2 也可切换）
@@ -542,9 +547,9 @@ style = "bars"              # bars | braille | blocks
 # [audio]
 backend = "auto"            # auto | mpv | mock
 # [provider]
-kind = "mock"               # mock | kugou
+kind = "kugou"              # kugou（默认在线）| mock（离线演示）
 ```
-配置迁移：v0（无 `version`）→ v1 补 `version` 并把 `[provider].type` 改名为 `kind`；v1 → v2 补齐 `ui.nav_mode = "hjkl"`、`ui.mouse_hover = true` 并写入 `version = 2`。测试覆盖 v0/v1/v2 往返与未来版本拒绝。
+配置迁移：v0（无 `version`）→ v1 补 `version` 并把 `[provider].type` 改名为 `kind`；v1 → v2 补齐 `ui.nav_mode = "hjkl"`、`ui.mouse_hover = true`；v2 → v3 将默认曲库切换为在线模式（旧 v2 配置里的旧默认 `mock` 自动迁移为 `kugou`，在 v3 配置里显式选择 `mock` 会被保留）。测试覆盖 v0/v1/v2 迁移、v3 往返与未来版本拒绝。
 
 环境变量（可选备用；均可在设置页配置）：`KGM_FORCE_KITTY=1`（强制 Kitty 封面，用于测试/tmux 透传）、`KGM_MPV_AO`、`KGM_MPV_BIN`、`KGM_MPV_EXTRA_ARGS`、`KGM_FFMPEG_BIN`、`KGM_SYNC_URL` / `KGM_SYNC_TOKEN`（自定义 HTTP 同步端点与 Bearer 令牌）、`KUGOU_SESSION_FILE`、`KUGOU_USERID`、`KUGOU_TOKEN`、`KUGOU_DFID`、`KUGOU_GATEWAY`。设置页填写的值优先于环境变量。
 
@@ -579,7 +584,7 @@ kind = "mock"               # mock | kugou
 - `src/viz.rs` 单测：440 Hz 正弦峰值落在预期频带、静音/短块保持平坦、多频混合与范围钳制。
 - `tests/viz_fps.rs`：同一音频线程下 10 fps 与 30 fps 的 520ms 窗口内 `Spectrum` 事件数量差异（5 帧左右 vs 15 帧左右）。
 - `src/providers/kugou/{signer,vip}.rs` 单测：MD5 空串怪癖、`calc_new_mid`、签名手算对照、响应提升与 `op_result`。
-- `tests/ui_snapshots.rs`（37 个 `TestBackend` 测试）：80×24 主界面、140 宽屏、小于最小尺寸保护、全部 14 个路由（80×24 与 140×40）、侧边栏与快捷键导航、搜索端到端与历史、防抖与空结果、播放端到端（封面 / 歌词 / 译文切换 / 可视化不挤压控制 / 键盘 seek / 音量 / 静音 / 暂停 / 自动下一首 / 逐字歌词 / 纯音乐 / 无歌词 / 解析失败 / 不可播跳过）、纯不可播队列进入 `Error`、歌词滚动暂停跟随 + 点击恢复 + 点击歌词跳转、鼠标点击队列按钮与抽屉内播放 / 移动、队列页重排 / 移除 / 清空确认、加入歌单弹层 + 新建并加入 + 二次加入 + 编辑名称与封面表情 + 置顶 + 移出 + 删除、帮助滚动、设置项切换与配置落盘、未登录领取提示、Mock 登录自动领取 / 去重 / 手动再次领取、Kitty 占位计划（仅 Kitty 模式且正在播放可见时生成，弹层时被抑制，宽屏播放条缩略图 2×1，80 列降级）、只读精选歌单保护、缺失详情页；**M1/M2 新增**：`nav_mode` 双模式全上下文语义（列表/搜索/侧边栏/正在播放/播放条/输入态/备用媒体键 `-/=,/.`/`[ ]`/F2 持久化/Shift+h/l ±30s）、侧边栏选中即切页、顶栏 `‹ ›` 点击切页签、底部提示栏各上下文/弹层/两种模式下的动态文案与徽标点击（正在播放页底部为进度条、弹层时恢复提示栏）、新播放器布局（左栏标题/方形边框封面/三按钮居中括号主按钮/四个功能按钮顺序 Like→playmode→+playlist→队列、右栏歌词水平居中且当前行位于垂直中线、底部通栏进度条含粗线/圆滑块/细线并始终位于最后一行）、鼠标悬停（按钮反色、行/侧边栏悬停底色+下划线、同目标不重绘、离开恢复、弹层打开时底层不悬停而弹层按钮悬停、设置关闭后失效、设置项切回）、跟随封面主题（对比度、换封面更新、设置行文案、顶栏用动态 accent2、关闭回 midnight 再开立即生效）、逐字高亮（已唱 accent 前景 / 当前词 accent 背景+contrast 前景+下划线 / 未唱白色）、可视化三种样式（bars 字符、Braille 点阵字符、blocks 色块）与样式/帧率设置落盘；**新增**：右下角译文按钮位置/点击与 `T`/`Y` 快捷键、歌词平滑滚动动画中间帧与结束归位、整体 MD3 动态配色渲染校验（背景/面板/边框按封面着色）、设置页独立「调试（Debug）」分区、设置文本弹层输入与切换曲库/音频后端自动重启标记。
+- `tests/ui_snapshots.rs`（40 个 `TestBackend` 测试）：80×24 主界面、140 宽屏、小于最小尺寸保护、全部 14 个路由（80×24 与 140×40）、侧边栏与快捷键导航、搜索端到端与历史、防抖与空结果、播放端到端（封面 / 歌词 / 译文切换 / 可视化不挤压控制 / 键盘 seek / 音量 / 静音 / 暂停 / 自动下一首 / 逐字歌词 / 纯音乐 / 无歌词 / 解析失败 / 不可播跳过）、纯不可播队列进入 `Error`、歌词滚动暂停跟随 + 点击恢复 + 点击歌词跳转、鼠标点击队列按钮与抽屉内播放 / 移动、队列页重排 / 移除 / 清空确认、加入歌单弹层 + 新建并加入 + 二次加入 + 编辑名称与封面表情 + 置顶 + 移出 + 删除、帮助滚动、设置项切换与配置落盘、未登录领取提示、Mock 登录自动领取 / 去重 / 手动再次领取、Kitty 占位计划（仅 Kitty 模式且正在播放可见时生成，弹层时被抑制，宽屏播放条缩略图 2×1，80 列降级）、只读精选歌单保护、缺失详情页；**M1/M2 新增**：`nav_mode` 双模式全上下文语义（列表/搜索/侧边栏/正在播放/播放条/输入态/备用媒体键 `-/=,/.`/`[ ]`/F2 持久化/Shift+h/l ±30s）、侧边栏选中即切页、顶栏 `‹ ›` 点击切页签、底部提示栏各上下文/弹层/两种模式下的动态文案与徽标点击（正在播放页底部为进度条、弹层时恢复提示栏）、新播放器布局（左栏标题/方形边框封面/三按钮居中括号主按钮/四个功能按钮顺序 Like→playmode→+playlist→队列、右栏歌词水平居中且当前行位于垂直中线、底部通栏进度条含粗线/圆滑块/细线并始终位于最后一行）、鼠标悬停（按钮反色、行/侧边栏悬停底色+下划线、同目标不重绘、离开恢复、弹层打开时底层不悬停而弹层按钮悬停、设置关闭后失效、设置项切回）、跟随封面主题（对比度、换封面更新、设置行文案、顶栏用动态 accent2、关闭回 midnight 再开立即生效）、逐字高亮（已唱 accent 前景 / 当前词 accent 背景+contrast 前景+下划线 / 未唱白色）、可视化三种样式（bars 字符、Braille 点阵字符、blocks 色块）与样式/帧率设置落盘；**新增**：右下角译文按钮位置/点击与 `T`/`Y` 快捷键、歌词平滑滚动动画中间帧与结束归位、整体 MD3 动态配色渲染校验（背景/面板/边框按封面着色）、设置页独立「调试（Debug）」分区、设置文本弹层输入与切换曲库/音频后端自动重启标记；**本轮新增**：播放页分栏比例选项弹窗与随窗宽动态缩放（Auto 35% / Cover 44% / Lyrics 28% / Fixed 46 列上限）、歌词悬浮下划线仅覆盖文字且移出文字/右侧即清除、顶部栏 2 行 + 底部播放条 4 行与上一首/下一首点击区左右各加 1 格、枚举设置选项弹窗键盘选择、默认在线模式 v2→v3 迁移、Kitty 窗口缩放后强制重发封面、在线 JPEG 封面转 PNG。
 - `tests/mpv_smoke.rs`（`#[ignore]`）：真实 mpv 播放 36s OGG、`Position` 推进、暂停，以及 `spectrum()` 经 FFmpeg PCM tap 返回非静音频带（本机 `KGM_MPV_AO=null` 实测 `spectrum_seen=true, max_band≈0.74`）。命令：`KGM_MPV_AO=null cargo test --test mpv_smoke -- --ignored --nocapture`（本机已通过）。
 - 手工 / PTY 验证（本次交付前已完成）：80×24 PTY 启动 → 搜索「夜航」→ 播放 → 打开正在播放 → 开启可视化 → 队列抽屉 → 发送 SGR 鼠标移动事件（`\x1b[<35;x;yM`）→ F2 切模式 / 页签切换 → 退出；Mock 与 mpv（`KGM_MPV_AO=null`，同时启动 FFmpeg 频谱 tap）各跑通一次，退出码 0，数据落盘（`recent_plays=1`、`search_history=1`、`playback_state.position_ms≈6031`、无残留 mpv/ffmpeg 进程、Kitty 转义已写入、终端 alt screen 正常恢复）；真实 mpv smoke test 实测 `spectrum_seen=true, max_band≈0.74`。
 

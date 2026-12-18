@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{PlayMode, Quality};
 
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 /// Navigation key scheme. `Hjkl` is the default media-style layout: hjkl moves
 /// and arrows seek / change volume. `Arrows` swaps the two families.
@@ -104,9 +104,8 @@ impl AudioBackendKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
-    #[default]
     Mock,
-    #[serde(alias = "kugou")]
+    #[default]
     Kugou,
 }
 
@@ -125,6 +124,45 @@ impl ProviderKind {
     }
 }
 
+/// How the Now Playing page splits its left (cover/controls) and right
+/// (lyrics) columns as the terminal width changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NowPlayingSplit {
+    /// Dynamic ~35% left column (no fixed 46-column cap).
+    #[default]
+    Auto,
+    /// Cover-focused dynamic split (~44% left).
+    Cover,
+    /// Lyrics-focused dynamic split (~28% left).
+    Lyrics,
+    /// Legacy fixed-width band (28–46 columns regardless of window width).
+    Fixed,
+}
+
+impl NowPlayingSplit {
+    pub const ALL: [NowPlayingSplit; 4] = [
+        NowPlayingSplit::Auto,
+        NowPlayingSplit::Cover,
+        NowPlayingSplit::Lyrics,
+        NowPlayingSplit::Fixed,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            NowPlayingSplit::Auto => "自适应（左栏约 35%，随窗口缩放）",
+            NowPlayingSplit::Cover => "封面优先（左栏约 44%）",
+            NowPlayingSplit::Lyrics => "歌词优先（左栏约 28%）",
+            NowPlayingSplit::Fixed => "固定宽度（左栏 28–46 列）",
+        }
+    }
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or(Self::Auto)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
@@ -134,6 +172,7 @@ pub struct UiConfig {
     pub follow_cover_theme: bool,
     pub nav_mode: NavMode,
     pub mouse_hover: bool,
+    pub nowplaying_split: NowPlayingSplit,
 }
 
 impl Default for UiConfig {
@@ -145,6 +184,7 @@ impl Default for UiConfig {
             follow_cover_theme: false,
             nav_mode: NavMode::Hjkl,
             mouse_hover: true,
+            nowplaying_split: NowPlayingSplit::Auto,
         }
     }
 }
@@ -268,7 +308,7 @@ pub struct ProviderConfig {
 
 impl Default for ProviderConfig {
     fn default() -> Self {
-        Self { kind: ProviderKind::Mock, kugou_session_file: None }
+        Self { kind: ProviderKind::Kugou, kugou_session_file: None }
     }
 }
 
@@ -362,6 +402,26 @@ fn migrate_value(value: &mut toml::Value) -> Result<(), String> {
             ui.entry("mouse_hover".to_string()).or_insert(toml::Value::Boolean(true));
         }
         table.insert("version".to_string(), toml::Value::Integer(2));
+    }
+    if version < 3 {
+        // v2 -> v3: the default provider switches from offline Mock to online
+        // Kugou. Existing v2 configs that still carry the old default `mock`
+        // are migrated to `kugou`; users can still explicitly pick Mock again
+        // in Settings (which writes a v3 config).
+        if !table.contains_key("provider") {
+            table.insert("provider".to_string(), toml::Value::Table(toml::map::Map::new()));
+        }
+        if let Some(provider) = table.get_mut("provider").and_then(|v| v.as_table_mut()) {
+            let is_old_mock = match provider.get("kind") {
+                None => true,
+                Some(toml::Value::String(s)) => s.eq_ignore_ascii_case("mock"),
+                _ => false,
+            };
+            if is_old_mock {
+                provider.insert("kind".to_string(), toml::Value::String("kugou".to_string()));
+            }
+        }
+        table.insert("version".to_string(), toml::Value::Integer(3));
     }
     Ok(())
 }

@@ -24,6 +24,7 @@ use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use crate::app::*;
+use crate::config::NowPlayingSplit;
 use crate::cover::{ascii_art, EffectiveCover, KittyPlacement};
 use crate::domain::*;
 use crate::lyrics::{marked_chars, word_state, WordState};
@@ -42,9 +43,9 @@ pub fn render_now_playing(frame: &mut Frame, app: &mut App, area: Rect) {
     let main_rect = Rect::new(area.x, area.y, area.width, main_h);
     let progress_rect = Rect::new(area.x, area.y + main_h, area.width, progress_h);
 
-    // Left column: ~35% width, clamped so both columns stay usable at 80 cols.
-    let max_left = area.width.saturating_sub(34).max(24);
-    let left_w = (((area.width as f32) * 0.35).round() as u16).clamp(28, 46).min(max_left);
+    // Left column width depends on the configurable split mode; Auto/Cover/
+    // Lyrics scale dynamically with the window width (no fixed upper cap).
+    let left_w = now_playing_left_width(area.width, app.cfg.ui.nowplaying_split);
     let sep_x = area.x + left_w;
     let left_rect = Rect::new(area.x, area.y, left_w, main_h);
     let right_rect = Rect::new(
@@ -65,6 +66,19 @@ pub fn render_now_playing(frame: &mut Frame, app: &mut App, area: Rect) {
     render_left_column(frame, app, left_rect);
     render_lyrics_centered(frame, app, right_rect);
     render_bottom_progress(frame, app, progress_rect);
+}
+
+/// Compute the Now Playing left column width for a given terminal width and
+/// split mode. Both columns stay usable at the 80-column minimum.
+pub fn now_playing_left_width(total_width: u16, split: NowPlayingSplit) -> u16 {
+    let max_left = total_width.saturating_sub(34).max(24);
+    let w = total_width as f32;
+    match split {
+        NowPlayingSplit::Auto => ((w * 0.35).round() as u16).clamp(28, max_left),
+        NowPlayingSplit::Cover => ((w * 0.44).round() as u16).clamp(30, max_left),
+        NowPlayingSplit::Lyrics => ((w * 0.28).round() as u16).clamp(24, max_left),
+        NowPlayingSplit::Fixed => ((w * 0.35).round() as u16).clamp(28, 46).min(max_left),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -223,10 +237,11 @@ fn draw_cover_placeholder(frame: &mut Frame, app: &App, rect: Rect) {
 fn render_transport_row(frame: &mut Frame, app: &mut App, inner_x: u16, inner_w: u16, y: u16, theme: Theme) {
     let has_track = app.player.current.is_some();
     let icon = if has_track { play_state_icon(app) } else { "▶" };
-    let prev = "⏮";
+    // Prev/next buttons are padded one cell left and right for easier clicking.
+    let prev = " ⏮ ";
     let play = format!("( {icon} )");
-    let next = "⏭";
-    let group_w = sw(prev) + 2 + sw(&play) + 2 + sw(next);
+    let next = " ⏭ ";
+    let group_w = sw(prev) + 1 + sw(&play) + 1 + sw(next);
     if group_w as u16 > inner_w {
         return;
     }
@@ -240,13 +255,13 @@ fn render_transport_row(frame: &mut Frame, app: &mut App, inner_x: u16, inner_w:
     } else {
         b.plain(prev, normal);
     }
-    b.plain("  ", base_style());
+    b.plain(" ", normal);
     if has_track {
         b.click(play.clone(), primary, app, HitAction::PlayToggle);
     } else {
         b.plain(play.clone(), primary);
     }
-    b.plain("  ", base_style());
+    b.plain(" ", normal);
     if has_track {
         b.click(next, normal, app, HitAction::PlayNext);
     } else {
@@ -794,14 +809,21 @@ fn render_lyrics_content(frame: &mut Frame, app: &mut App, rect: Rect) {
         }
         let y = lyrics_rect.y + i as u16;
         let row_rect = Rect::new(lyrics_rect.x, y, lyrics_rect.width, 1);
-        let hovered = app.pointer_in(row_rect);
         let is_active = Some(row.line_idx) == active;
         let distance = match active {
             Some(a) => row.line_idx.abs_diff(a),
             None => 99,
         };
         let text_w = sw(&row.text).min(lyrics_rect.width as usize);
+        if text_w == 0 {
+            continue;
+        }
         let lead = (lyrics_rect.width as usize).saturating_sub(text_w) / 2;
+        // Hover/hit target covers only the actual lyric text (not the centered
+        // leading padding or the rest of the row), so the underline never
+        // stretches to the left and leaves as soon as the cursor moves away.
+        let text_rect = Rect::new(lyrics_rect.x + lead as u16, y, text_w as u16, 1);
+        let hovered = app.pointer_in(text_rect);
 
         // Active line with word timings: per-word karaoke colours, still centered.
         if is_active && row.kind == DispKind::Orig {
@@ -828,11 +850,14 @@ fn render_lyrics_content(frame: &mut Frame, app: &mut App, rect: Rect) {
                     if acc.is_empty() {
                         return;
                     }
-                    let style = match class {
+                    let mut style = match class {
                         Some(Class::Sung) => sung,
                         Some(Class::Current) => current,
                         _ => base,
                     };
+                    if hovered {
+                        style = style.add_modifier(Modifier::UNDERLINED);
+                    }
                     spans.push(Span::styled(std::mem::take(acc), style));
                 };
                 for (ci, ch) in row.text.chars().enumerate() {
@@ -851,11 +876,8 @@ fn render_lyrics_content(frame: &mut Frame, app: &mut App, rect: Rect) {
                     acc.push(ch);
                 }
                 flush(&mut spans, cur_class, &mut acc);
-                if hovered {
-                    spans.push(Span::styled(" ", Style::default().bg(c_bg()).add_modifier(Modifier::UNDERLINED)));
-                }
                 frame.render_widget(Paragraph::new(Line::from(spans)).style(base_style()), row_rect);
-                app.hit_regions.push(HitRegion { rect: row_rect, action: HitAction::LyricRow(row.line_idx) });
+                app.hit_regions.push(HitRegion { rect: text_rect, action: HitAction::LyricRow(row.line_idx) });
                 continue;
             }
         }
@@ -874,9 +896,15 @@ fn render_lyrics_content(frame: &mut Frame, app: &mut App, rect: Rect) {
         if hovered {
             style = style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
         }
-        let text = format!("{}{}", " ".repeat(lead), row.text);
-        frame.render_widget(Paragraph::new(Line::styled(text, style)).style(base_style()), row_rect);
-        app.hit_regions.push(HitRegion { rect: row_rect, action: HitAction::LyricRow(row.line_idx) });
+        // Leading pad is rendered without underline; only the lyric text is
+        // styled so the hover underline starts exactly at the first character.
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        if lead > 0 {
+            spans.push(Span::styled(" ".repeat(lead), base_style()));
+        }
+        spans.push(Span::styled(row.text.clone(), style));
+        frame.render_widget(Paragraph::new(Line::from(spans)).style(base_style()), row_rect);
+        app.hit_regions.push(HitRegion { rect: text_rect, action: HitAction::LyricRow(row.line_idx) });
     }
 }
 

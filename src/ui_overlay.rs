@@ -41,6 +41,7 @@ pub fn render_overlay(frame: &mut Frame, app: &mut App, area: Rect) {
         Overlay::CommentEditor(state) => render_comment_editor(frame, app, area, state),
         Overlay::Share(state) => render_share(frame, app, area, state),
         Overlay::SettingInput(state) => render_setting_input(frame, app, area, state),
+        Overlay::SettingChoice(state) => render_setting_choice(frame, app, area, state),
     }
 }
 
@@ -97,6 +98,7 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("导航上下键", "手动滚动歌词（hjkl 模式为 J/K，方向键模式为 ↑/↓）；暂停跟随并显示恢复横幅；自动跟随时逐行平滑滚动"),
         Key("R / 点击横幅", "恢复歌词自动跟随 · 点击歌词行跳转到该句时间戳并恢复跟随"),
         Key("进度", "hjkl 模式 ←/→，方向键模式 h/l（Shift ±30 秒）；Home/End 曲首尾；点击 / 拖动进度条"),
+        Key("分栏比例", "设置页「播放页分栏比例」可切换 自适应/封面优先/歌词优先/固定宽度，随窗口宽度动态缩放"),
         Key("逐字高亮", "带逐字 / KRC 时间戳的歌词自动逐词着色：已唱=强调色，当前词=反色下划线，未唱=白色"),
         Key("鼠标进度条", "点击或按住拖动跳转；音质 / 倍速在设置页可切换"),
         Key("译文按钮", "正在播放页右下角（进度条上方）：「译文：显示/隐藏 [T/Y]」可点击切换，状态持久化"),
@@ -122,7 +124,7 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("社区页", "N 写评论 · S 分享（弹层中 Enter 通过 OSC52 复制终端剪贴板）· Enter 点赞评论 · X/Delete 删除自己的评论"),
         Key("登录弹层", "按 0 或账号页（9）→ 登录：Mock 模式扫码 Enter 模拟确认；--provider kugou 为真实酷狗扫码（每 2 秒轮询，Enter 立即检查，R 刷新）；手机号（演示验证码 123456）、邮箱+密码（≥4 位）"),
         Key("云同步", "在线模式：与酷狗云端「我喜欢」和自建歌单双向同步（收藏/歌单增删实时回写）；Mock 模式：与本地/HTTP 快照合并"),
-        Key("设置页（8）", "所有配置都在 TUI 设置页分类修改并自动保存；调试/高级选项集中在「调试（Debug）」分区"),
+        Key("设置页（8）", "所有配置都在 TUI 设置页分类修改并自动保存；枚举项 Enter 打开选项弹窗，开关项直接切换；调试/高级选项集中在「调试（Debug）」分区"),
         Key("音质切换", "设置页切换音质后立即从当前位置重新解析当前歌曲；暂停状态保持不变"),
         Header("每日 VIP（复刻 e-cells 自动领取）"),
         Key("账号页", "侧边栏「☺」或数字 9：查看登录状态、上次结果、今日记录"),
@@ -1002,6 +1004,47 @@ fn render_comment_editor(frame: &mut Frame, app: &mut App, area: Rect, st: Comme
     b.click(" 发表 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("comment_submit".into()));
     b.plain("  ", panel_style());
     b.click(" 取消 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("comment_cancel".into()));
+    frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
+}
+
+fn render_setting_choice(frame: &mut Frame, app: &mut App, area: Rect, st: SettingChoiceState) {
+    let n = st.labels.len() as u16;
+    let inner = modal(frame, area, 66, n + 7, &st.title, &app.theme);
+    if inner.height < n + 4 {
+        return;
+    }
+    let w = inner.width as usize;
+    let theme = app.theme;
+    for (i, part) in wrap_display(&st.hint, w).into_iter().take(2).enumerate() {
+        frame.render_widget(
+            Paragraph::new(Line::styled(part, Style::default().fg(c_muted()).bg(c_panel()))),
+            Rect::new(inner.x, inner.y + i as u16, inner.width, 1),
+        );
+    }
+    let list_y = inner.y + 3;
+    for (i, label) in st.labels.iter().enumerate() {
+        let selected = i == st.selected;
+        let current = i == st.current;
+        let y = list_y + i as u16;
+        let marker = if selected { "▌ " } else { "  " };
+        let tick = if current { "● " } else { "○ " };
+        let text = format!("{marker}{tick}{label}");
+        let style = if selected {
+            Style::default().fg(c_text()).bg(theme.selection).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(c_text()).bg(c_panel())
+        };
+        let mut b = LineBuild::new(inner.x, y, inner.width);
+        b.click_width(text, inner.width, style, app, HitAction::OverlayRow(i));
+        frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, y, inner.width, 1));
+    }
+    let btn_y = inner.y + inner.height - 2;
+    let mut b = LineBuild::new(inner.x, btn_y, inner.width);
+    b.plain("  ↑/↓ 或 J/K 选择 · Enter 应用", Style::default().fg(c_dim()).bg(c_panel()));
+    let close_label = " 取消 (Esc) ";
+    let close_w = sw(close_label) as u16;
+    b.pad_to(inner.x + inner.width.saturating_sub(close_w), panel_style());
+    b.click(close_label, Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("setting_choice_close".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 

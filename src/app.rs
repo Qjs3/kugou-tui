@@ -14,7 +14,7 @@ use ratatui::layout::Rect;
 
 use crate::audio::{AudioCmd, AudioEvent, AudioHandle};
 use crate::auth::{AuthBackend, AuthSession, AuthState, MockAuth, QrKind, QrPoll};
-use crate::config::{Config, NavMode, Paths, ProviderKind};
+use crate::config::{AudioBackendKind, Config, CoverProtocol, NavMode, NowPlayingSplit, Paths, ProviderKind};
 use crate::cover::{decode_cover, effective_protocol, env_claims_kitty, env_claims_truecolor, DecodedCover, EffectiveCover, KittyPlacement};
 use crate::domain::*;
 use crate::download::{part_path, run_download, DownloadEvent};
@@ -250,6 +250,7 @@ pub enum Overlay {
     CommentEditor(CommentEditorState),
     Share(ShareState),
     SettingInput(SettingInputState),
+    SettingChoice(SettingChoiceState),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,6 +333,17 @@ impl LoginState {
             qr_kind: QrKind::Kugou,
         }
     }
+}
+
+/// Popup list overlay for choosing one value of an enumerated setting.
+#[derive(Debug, Clone)]
+pub struct SettingChoiceState {
+    pub key: String,
+    pub title: String,
+    pub hint: String,
+    pub labels: Vec<String>,
+    pub selected: usize,
+    pub current: usize,
 }
 
 /// Text input overlay for editing a configuration value from the TUI.
@@ -2496,6 +2508,192 @@ impl App {
             cursor: value.chars().count(),
             secret,
         }));
+    }
+
+    /// Build the choice popup spec for enumerated settings (labels + current).
+    fn setting_choice_spec(&self, key: &str) -> Option<SettingChoiceState> {
+        let (title, hint, labels, current): (&str, &str, Vec<String>, usize) = match key {
+            "cover_protocol" => {
+                let choices = [
+                    CoverProtocol::Auto,
+                    CoverProtocol::Kitty,
+                    CoverProtocol::Halfblock,
+                    CoverProtocol::Tile,
+                    CoverProtocol::Ascii,
+                    CoverProtocol::Off,
+                ];
+                let cur = choices.iter().position(|c| *c == self.cfg.ui.cover_protocol).unwrap_or(0);
+                (
+                    "封面协议",
+                    "自动：检测到 Kitty 时用 Kitty 像素图，否则 Unicode 半块真实图像",
+                    choices.iter().map(|c| c.label().to_string()).collect(),
+                    cur,
+                )
+            }
+            "nav_mode" => {
+                let choices = [NavMode::Hjkl, NavMode::Arrows];
+                let cur = choices.iter().position(|c| *c == self.cfg.ui.nav_mode).unwrap_or(0);
+                ("导航键模式", "选择列表/滚动的导航键方案（F2 仍可快速切换）", choices.iter().map(|c| c.label().to_string()).collect(), cur)
+            }
+            "play_mode" => {
+                let choices = [PlayMode::Sequential, PlayMode::RepeatOne, PlayMode::RepeatAll, PlayMode::Shuffle];
+                let cur = choices.iter().position(|c| *c == self.player.mode).unwrap_or(2);
+                ("播放模式", "顺序 / 单曲循环 / 列表循环 / 随机播放", choices.iter().map(|c| c.label().to_string()).collect(), cur)
+            }
+            "quality" => {
+                let choices = [Quality::Standard, Quality::High, Quality::Lossless];
+                let cur = choices.iter().position(|c| *c == self.player.quality).unwrap_or(1);
+                ("音质", "切换后立即从当前进度重新解析并加载当前歌曲", choices.iter().map(|c| c.label().to_string()).collect(), cur)
+            }
+            "speed" => {
+                let choices = [0.75f32, 1.0, 1.25, 1.5, 2.0];
+                let cur = choices.iter().position(|s| (self.player.speed - s).abs() < 0.02).unwrap_or(1);
+                ("倍速播放", "Mock 与 mpv 后端均支持", choices.iter().map(|s| format!("{s:.2}x")).collect(), cur)
+            }
+            "viz_style" => {
+                let choices = ["bars", "braille", "blocks"];
+                let cur = choices.iter().position(|s| *s == self.cfg.visualizer.style.as_str()).unwrap_or(0);
+                ("可视化样式", "字符柱状 / Braille 点阵 / 彩色色块", choices.iter().map(|s| (*s).to_string()).collect(), cur)
+            }
+            "viz_fps" => {
+                let choices = [10u8, 15, 20, 30];
+                let cur = choices.iter().position(|f| *f == self.cfg.visualizer.fps).unwrap_or(1);
+                ("可视化帧率上限", "实际取帧由音频线程节流", choices.iter().map(|f| format!("{f} fps")).collect(), cur)
+            }
+            "provider_kind" => {
+                let choices = [ProviderKind::Mock, ProviderKind::Kugou];
+                let cur = choices.iter().position(|c| *c == self.cfg.provider.kind).unwrap_or(1);
+                ("曲库 / 账号模式", "切换后应用会自动重启并重新加载曲库/账号", choices.iter().map(|c| c.label().to_string()).collect(), cur)
+            }
+            "audio_backend" => {
+                let choices = [AudioBackendKind::Auto, AudioBackendKind::Mpv, AudioBackendKind::Mock];
+                let cur = choices.iter().position(|c| *c == self.cfg.audio.backend).unwrap_or(0);
+                ("音频后端", "切换后应用会自动重启并重新初始化音频后端", choices.iter().map(|c| c.label().to_string()).collect(), cur)
+            }
+            "nowplaying_split" => {
+                let choices = NowPlayingSplit::ALL;
+                let cur = choices.iter().position(|c| *c == self.cfg.ui.nowplaying_split).unwrap_or(0);
+                (
+                    "播放页分栏比例",
+                    "封面与歌词两栏随窗口宽度动态缩放；固定宽度为旧版 28–46 列",
+                    choices.iter().map(|c| c.label().to_string()).collect(),
+                    cur,
+                )
+            }
+            _ => return None,
+        };
+        Some(SettingChoiceState {
+            key: key.to_string(),
+            title: title.to_string(),
+            hint: hint.to_string(),
+            labels,
+            selected: current,
+            current,
+        })
+    }
+
+    pub fn open_setting_choice(&mut self, key: &str) {
+        if let Some(spec) = self.setting_choice_spec(key) {
+            self.overlay = Some(Overlay::SettingChoice(spec));
+        } else {
+            self.activate_setting(key);
+        }
+    }
+
+    /// Apply a selected option of a setting choice popup.
+    pub fn apply_setting_choice(&mut self, key: &str, index: usize) {
+        self.overlay = None;
+        match key {
+            "cover_protocol" => {
+                let choices = [
+                    CoverProtocol::Auto,
+                    CoverProtocol::Kitty,
+                    CoverProtocol::Halfblock,
+                    CoverProtocol::Tile,
+                    CoverProtocol::Ascii,
+                    CoverProtocol::Off,
+                ];
+                let choice = choices.get(index).copied().unwrap_or(CoverProtocol::Auto);
+                self.cfg.ui.cover_protocol = choice;
+                self.cover_protocol = effective_protocol(choice, self.kitty_env, self.truecolor);
+                self.save_config();
+                self.toast(format!("封面协议：{}（生效：{}）", choice.label(), self.cover_protocol.label()), false);
+            }
+            "nav_mode" => {
+                let mode = if index == 1 { NavMode::Arrows } else { NavMode::Hjkl };
+                self.set_nav_mode(mode);
+            }
+            "play_mode" => {
+                let choices = [PlayMode::Sequential, PlayMode::RepeatOne, PlayMode::RepeatAll, PlayMode::Shuffle];
+                let mode = choices.get(index).copied().unwrap_or(PlayMode::RepeatAll);
+                let effects = self.player.set_mode(mode);
+                self.apply_effects(effects);
+                self.cfg.playback.mode = self.player.mode;
+                self.save_config();
+            }
+            "quality" => {
+                let choices = [Quality::Standard, Quality::High, Quality::Lossless];
+                let q = choices.get(index).copied().unwrap_or(Quality::High);
+                let was_playing = matches!(self.player.state, PlayerState::Playing | PlayerState::Buffering);
+                let had_track = self.player.current.is_some()
+                    && matches!(self.player.state, PlayerState::Playing | PlayerState::Paused | PlayerState::Buffering);
+                let pos = self.player.position_ms;
+                let effects = self.player.set_quality(q);
+                self.apply_effects(effects);
+                self.cfg.playback.quality = self.player.quality;
+                self.save_config();
+                if had_track {
+                    let eff = self.player.reload_current(pos, was_playing);
+                    self.apply_effects(eff);
+                    let label = self.player.quality.label();
+                    self.toast(format!("音质切换为 {label}：正在从 {} 重新加载当前歌曲", fmt_ms(pos)), false);
+                }
+            }
+            "speed" => {
+                let choices = [0.75f32, 1.0, 1.25, 1.5, 2.0];
+                let speed = choices.get(index).copied().unwrap_or(1.0);
+                let effects = self.player.set_speed(speed);
+                self.apply_effects(effects);
+                self.cfg.playback.speed = self.player.speed;
+                self.save_config();
+                self.toast(format!("倍速：{:.2}x", self.player.speed), false);
+            }
+            "viz_style" => {
+                let choices = ["bars", "braille", "blocks"];
+                let style = choices.get(index).copied().unwrap_or("bars");
+                self.cfg.visualizer.style = style.to_string();
+                self.save_config();
+                self.toast(format!("可视化样式：{}", self.viz_style_label()), false);
+            }
+            "viz_fps" => {
+                let choices = [10u8, 15, 20, 30];
+                self.cfg.visualizer.fps = choices.get(index).copied().unwrap_or(15);
+                self.save_config();
+                self.sync_audio_viz();
+                self.toast(format!("可视化帧率上限：{} fps（已应用到音频线程）", self.cfg.visualizer.fps), false);
+            }
+            "provider_kind" => {
+                let choices = [ProviderKind::Mock, ProviderKind::Kugou];
+                self.cfg.provider.kind = choices.get(index).copied().unwrap_or(ProviderKind::Kugou);
+                self.save_config();
+                self.toast(format!("曲库模式：{} · 正在重启应用…", self.cfg.provider.kind.label()), false);
+                self.restart_requested = true;
+            }
+            "audio_backend" => {
+                let choices = [AudioBackendKind::Auto, AudioBackendKind::Mpv, AudioBackendKind::Mock];
+                self.cfg.audio.backend = choices.get(index).copied().unwrap_or(AudioBackendKind::Auto);
+                self.save_config();
+                self.toast(format!("音频后端：{} · 正在重启应用…", self.cfg.audio.backend.label()), false);
+                self.restart_requested = true;
+            }
+            "nowplaying_split" => {
+                let split = NowPlayingSplit::from_index(index);
+                self.cfg.ui.nowplaying_split = split;
+                self.save_config();
+                self.toast(format!("播放页分栏：{}", split.label()), false);
+            }
+            _ => {}
+        }
     }
 
     /// Save the value entered in the setting input overlay. Fields that need a

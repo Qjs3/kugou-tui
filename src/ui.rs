@@ -304,10 +304,12 @@ fn render_too_small(frame: &mut Frame, area: Rect) {
 }
 
 fn render_main(frame: &mut Frame, app: &mut App, area: Rect) {
+    // Taller top bar (2 rows) and bottom player bar (4 rows) for a more
+    // comfortable layout and larger click targets.
     let [top, body, bar] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(2),
         Constraint::Min(0),
-        Constraint::Length(3),
+        Constraint::Length(4),
     ])
     .areas(area);
 
@@ -408,7 +410,14 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
     let line = b.line();
-    frame.render_widget(Paragraph::new(line).style(panel_style()), area);
+    frame.render_widget(Paragraph::new(line).style(panel_style()), Rect::new(area.x, area.y, area.width, 1));
+    if area.height > 1 {
+        let rule = "─".repeat(area.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::styled(rule, Style::default().fg(c_border()).bg(c_panel()))),
+            Rect::new(area.x, area.y + 1, area.width, 1),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -652,12 +661,19 @@ fn accent_for(app: &App) -> Color {
 
 fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Block::default().style(panel_style()), area);
-    // Three rows inside the bar: info / progress / controls.
+    // Four rows inside the bar: top hairline + info / progress / controls.
+    if area.height > 0 {
+        let rule = "─".repeat(area.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::styled(rule, Style::default().fg(c_border()).bg(c_panel()))),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+    }
     let inner_x = area.x + 1;
     let inner_w = area.width.saturating_sub(2);
-    let row0 = Rect::new(inner_x, area.y, inner_w, 1);
-    let row1 = Rect::new(inner_x, area.y + 1, inner_w, 1);
-    let row2 = Rect::new(inner_x, area.y + 2, inner_w, 1);
+    let row0 = Rect::new(inner_x, area.y + 1, inner_w, 1);
+    let row1 = Rect::new(inner_x, area.y + 2, inner_w, 1);
+    let row2 = Rect::new(inner_x, area.y + 3, inner_w, 1);
 
     let panel = panel_style();
     let theme = app.theme;
@@ -765,23 +781,22 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let sep = Style::default().fg(c_border()).bg(c_panel());
 
     let transport_style = if has_track { btn } else { btn_dis };
+    // Prev/next have one extra cell of clickable padding on each side.
     if has_track {
-        c.click("⏮", transport_style, app, HitAction::PlayPrev);
+        c.click(" ⏮ ", transport_style, app, HitAction::PlayPrev);
     } else {
-        c.plain("⏮", transport_style);
+        c.plain(" ⏮ ", transport_style);
     }
-    c.plain(" ", panel);
     let toggle_icon = if has_track { play_state_icon(app) } else { "▶" };
     if has_track {
         c.click(toggle_icon, accent, app, HitAction::PlayToggle);
     } else {
         c.plain(toggle_icon, transport_style);
     }
-    c.plain(" ", panel);
     if has_track {
-        c.click("⏭", transport_style, app, HitAction::PlayNext);
+        c.click(" ⏭ ", transport_style, app, HitAction::PlayNext);
     } else {
-        c.plain("⏭", transport_style);
+        c.plain(" ⏭ ", transport_style);
     }
     c.plain(" ", panel);
     c.plain("│", sep);

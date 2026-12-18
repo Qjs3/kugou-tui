@@ -498,8 +498,8 @@ impl Player {
         ]
     }
 
-    pub fn cycle_mode(&mut self) -> Vec<PlayerEffect> {
-        self.mode = self.mode.next();
+    pub fn set_mode(&mut self, mode: PlayMode) -> Vec<PlayerEffect> {
+        self.mode = mode;
         if self.mode == PlayMode::Shuffle {
             self.rebuild_shuffle(true);
         }
@@ -509,14 +509,22 @@ impl Player {
         ]
     }
 
+    pub fn cycle_mode(&mut self) -> Vec<PlayerEffect> {
+        self.set_mode(self.mode.next())
+    }
+
     pub fn set_speed(&mut self, speed: f32) -> Vec<PlayerEffect> {
         self.speed = speed.clamp(0.5, 2.0);
         vec![PlayerEffect::Audio(AudioCmd::SetSpeed(self.speed)), PlayerEffect::Persist]
     }
 
-    pub fn cycle_quality(&mut self) -> Vec<PlayerEffect> {
-        self.quality = self.quality.next();
+    pub fn set_quality(&mut self, quality: Quality) -> Vec<PlayerEffect> {
+        self.quality = quality;
         vec![PlayerEffect::Toast(format!("音质：{}（重新解析当前音源）", self.quality.label())), PlayerEffect::Persist]
+    }
+
+    pub fn cycle_quality(&mut self) -> Vec<PlayerEffect> {
+        self.set_quality(self.quality.next())
     }
 
     /// Re-resolve and reload the current track at `start_ms` (used when the
