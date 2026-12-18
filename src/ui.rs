@@ -455,8 +455,12 @@ fn sidebar_cover_geometry(inner: Rect, full: bool) -> Option<(u16, Rect, Rect)> 
 }
 
 fn sidebar_cover_state(app: &App) -> (Option<Arc<DecodedCover>>, String, bool) {
+    // Use the preview target tracked during update() (which has the previous
+    // frame's hit regions). Recomputing from `hit_regions` here would fail
+    // because render_sidebar runs before render_content rebuilds row hit regions.
     let target_id = app
-        .sidebar_preview_target_song()
+        .preview_song_id
+        .clone()
         .or_else(|| app.player.current_song_id().map(str::to_owned));
     let target_ref = target_id
         .as_deref()

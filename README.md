@@ -56,7 +56,7 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 cd /home/evan/Project/kugou-tui/packaging/arch
 makepkg -f          # 生成 kgm-<版本>-<pkgrel>-x86_64.pkg.tar.zst
 # 可选：直接安装到本机
-sudo pacman -U ./kgm-0.1.0-9-x86_64.pkg.tar.zst
+sudo pacman -U ./kgm-0.1.0-10-x86_64.pkg.tar.zst
 # 或者构建 + 安装依赖 + 安装：makepkg -sfi
 # 跳过测试快速打包：makepkg -f --nocheck
 ```

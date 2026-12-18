@@ -3148,10 +3148,22 @@ fn sidebar_cover_input_source_priority_full_width_divider_and_small_layout_hide(
     h.move_mouse(r_s01.x + 10, r_s01.y);
     h.pump(20);
     assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s02"));
-    // 2) Hovering another song C (s03) switches preview to C.
+    // 2) Hovering another song C (s03) switches preview to C and the sidebar
+    // actually renders C's cover (not the keyboard-highlighted s02 cover).
     h.move_mouse(r_s03.x + 6, r_s03.y);
-    h.pump(20);
+    h.pump(400);
     assert_eq!(h.app.sidebar_preview_target_song().as_deref(), Some("s03"), "hovering another song selects it");
+    assert_eq!(h.app.preview_song_id.as_deref(), Some("s03"));
+    let c_accent = h.app.preview_cover_loaded.as_ref().expect("s03 preview cover").accent;
+    h.app.cover_protocol = EffectiveCover::Tile;
+    let (_, tile_cells, tw) = h.render_full(140, 40);
+    let expected = ratatui::style::Color::Rgb(c_accent.0, c_accent.1, c_accent.2);
+    assert_eq!(
+        cell_at(&tile_cells, tw, 1, 23).bg,
+        expected,
+        "sidebar preview should show hovered song C's cover colours, not the keyboard row's"
+    );
+    h.app.cover_protocol = EffectiveCover::Halfblock;
 
     // 3) Full-width cover with horizontal divider and no separate cover border.
     let (_, cells, w) = h.render_full(140, 40);

@@ -1,7 +1,7 @@
 pkgbase = kgm
 	pkgdesc = Kugou Music concept TUI client (online QR login, cloud sync, offline mock library)
 	pkgver = 0.1.0
-	pkgrel = 9
+	pkgrel = 10
 	arch = x86_64
 	arch = aarch64
 	license = MIT
