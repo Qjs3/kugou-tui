@@ -501,6 +501,7 @@ pub enum HitAction {
     ProgressBar,
     LyricRow(usize),
     ResumeFollow,
+    ToggleTranslation,
     PageRow(usize),
     SearchTab(SearchKind),
     OverlayRow(usize),
@@ -610,6 +611,12 @@ pub struct App {
     // now playing
     pub lyric: LyricView,
     pub lyric_scroll: i64,
+    pub lyric_scroll_anim_initialized: bool,
+    pub lyric_scroll_anim_from: f32,
+    pub lyric_scroll_anim_to: f32,
+    pub lyric_scroll_anim_start: Instant,
+    pub lyric_scroll_anim_ms: u64,
+    pub lyric_scroll_animating: bool,
     pub cover_loaded: Option<Arc<DecodedCover>>,
     pub cover_pending: Option<String>,
     pub cover_error: Option<String>,
@@ -825,6 +832,12 @@ impl App {
             search: SearchState::default(),
             lyric: LyricView::default(),
             lyric_scroll: 0,
+            lyric_scroll_anim_initialized: false,
+            lyric_scroll_anim_from: 0.0,
+            lyric_scroll_anim_to: 0.0,
+            lyric_scroll_anim_start: Instant::now(),
+            lyric_scroll_anim_ms: 400,
+            lyric_scroll_animating: false,
             cover_loaded: None,
             cover_pending: None,
             cover_error: None,
@@ -1674,6 +1687,10 @@ impl App {
             follow: true,
         };
         self.lyric_scroll = 0;
+        self.lyric_scroll_anim_initialized = false;
+        self.lyric_scroll_animating = false;
+        self.lyric_scroll_anim_from = 0.0;
+        self.lyric_scroll_anim_to = 0.0;
         let provider = self.provider.clone();
         let tx = self.msg_tx.clone();
         let sid = song_id.to_string();
@@ -1701,6 +1718,8 @@ impl App {
                 }
                 self.lyric.doc = doc;
                 self.lyric_scroll = 0;
+                self.lyric_scroll_anim_initialized = false;
+                self.lyric_scroll_animating = false;
             }
             Err(e) => {
                 tracing::warn!("lyrics failed for {song_id}: {e}");
@@ -3001,6 +3020,26 @@ impl App {
             }
             Err(e) => self.toast(e, true),
         }
+    }
+
+    /// Interpolated lyric scroll position (in display rows) for smooth
+    /// scrolling. `now` is wall-clock time so rendering stays deterministic
+    /// enough for tests while still animating in the live event loop.
+    pub fn lyric_scroll_anim_animating_stop(&mut self) {
+        self.lyric_scroll_animating = false;
+        self.lyric_scroll_anim_initialized = false;
+    }
+
+    pub fn lyric_scroll_visual(&self, now: Instant) -> f32 {
+        if !self.lyric_scroll_animating {
+            return self.lyric_scroll_anim_to;
+        }
+        let dur = self.lyric_scroll_anim_ms.max(1) as f32;
+        let elapsed = now.saturating_duration_since(self.lyric_scroll_anim_start).as_secs_f32() * 1000.0;
+        let t = (elapsed / dur).clamp(0.0, 1.0);
+        // ease-out cubic: fast start, gentle settle
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.lyric_scroll_anim_from + (self.lyric_scroll_anim_to - self.lyric_scroll_anim_from) * eased
     }
 
     pub fn toggle_translation(&mut self) {

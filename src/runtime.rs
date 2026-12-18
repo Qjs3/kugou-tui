@@ -163,7 +163,10 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
                 }
                 got = true;
             }
-            if last_tick.elapsed() >= Duration::from_millis(90) {
+            // Run faster ticks while the lyrics are smoothly animating so the
+            // scroll glides line-by-line (~60 fps) instead of jumping at 90 ms.
+            let tick_ms = if app.lyric_scroll_animating { 16 } else { 90 };
+            if last_tick.elapsed() >= Duration::from_millis(tick_ms) {
                 app.update(Msg::Tick);
                 last_tick = Instant::now();
             }

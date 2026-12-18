@@ -555,7 +555,7 @@ impl App {
             RowKind::Setting("theme".into()),
             "主题模式",
             format!(
-                "跟随封面（WCAG 对比度校验 + Material 取色）/ midnight 固定 · 当前：{}",
+                "跟随封面 + WCAG 校验：整体界面 MD3 取色（背景/面板/文字/边框/强调色）/ midnight 固定 · 当前：{}",
                 self.theme.name
             ),
             if self.cfg.ui.follow_cover_theme { "跟随封面" } else { "midnight" }.to_string(),
@@ -672,30 +672,10 @@ impl App {
             "Mock：离线演示曲库；酷狗在线：真实扫码登录、搜索播放、云端歌单与「我喜欢」同步（切换后自动重启应用）",
             self.cfg.provider.kind.label().to_string(),
         ));
-        rows.push(PageRow::selectable(
-            RowKind::Setting("provider_session_file".into()),
-            "酷狗会话文件（JSON）",
-            "留空使用默认 <data_dir>/kugou_session.json（也支持 KUGOU_SESSION_FILE 环境变量）；修改后自动重启",
-            text_or(self.cfg.provider.kugou_session_file.as_deref().unwrap_or(""), "默认"),
-        ));
 
         let custom_url = self.configured_sync_url();
-        let token_set = !self.configured_sync_token().is_empty();
-        rows.push(PageRow::header("云同步"));
-        rows.push(PageRow::selectable(
-            RowKind::Setting("sync_url".into()),
-            "自定义同步地址（URL）",
-            "留空：在线模式使用酷狗账号云端（「我喜欢」+ 歌单），Mock 模式使用本地共享目录；填写 http(s) URL 则改用远程快照接口",
-            if custom_url.is_empty() { "未设置".to_string() } else { custom_url.clone() },
-        ));
-        rows.push(PageRow::selectable(
-            RowKind::Setting("sync_token".into()),
-            "同步令牌（Bearer Token）",
-            "自定义 HTTP 同步接口的 Authorization: Bearer 令牌（可选；保存后立即生效）",
-            if token_set { "已设置".to_string() } else { "未设置".to_string() },
-        ));
         let sync_desc = if !custom_url.is_empty() {
-            format!("自定义 HTTP 端点：{custom_url}")
+            format!("自定义 HTTP 端点：{custom_url}（在「调试（Debug）」分区修改）")
         } else if real {
             if self.vip_identity().is_some() {
                 "与酷狗账号云端双向同步「我喜欢」和自建歌单".to_string()
@@ -705,6 +685,7 @@ impl App {
         } else {
             format!("Mock 模式：与本地共享目录 {} 双向合并（无酷狗账号）", self.paths.data_dir.join("sync").join("kgm_sync.json").display())
         };
+        rows.push(PageRow::header("云同步"));
         rows.push(PageRow::selectable(
             RowKind::Setting("cloud_sync_now".into()),
             if self.cloud_syncing { "立即同步（正在同步…）" } else { "立即同步" },
@@ -712,7 +693,27 @@ impl App {
             if self.cloud_syncing { "同步中…".to_string() } else { "Enter".to_string() },
         ));
 
-        rows.push(PageRow::header("音频输出与高级选项"));
+        rows.push(PageRow::header("每日 VIP"));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("vip_auto".into()),
+            "自动领取每日 VIP",
+            self.vip_status_line(),
+            if self.vip_persisted.auto_enabled { "开" } else { "关" }.to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("vip_now".into()),
+            "立即领取每日 VIP",
+            format!("方式：{} · 查记录 → 领取 → 升级概念版 VIP", self.vip_mode_label()),
+            "Enter".to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("vip_account".into()),
+            "账号与 VIP 详情",
+            self.vip_identity_label(),
+            "→".to_string(),
+        ));
+
+        rows.push(PageRow::header("调试（Debug）"));
         rows.push(PageRow::selectable(
             RowKind::Setting("audio_backend".into()),
             "音频后端",
@@ -743,39 +744,37 @@ impl App {
             "mpv 真实频谱分析使用的 ffmpeg；留空自动使用 KGM_FFMPEG_BIN 或 PATH 中的 ffmpeg；修改后自动重启",
             text_or(&self.cfg.audio.ffmpeg_bin, &format!("自动（{}）", self.cfg.audio.ffmpeg_bin_path())),
         ));
-
-        rows.push(PageRow::header("每日 VIP"));
         rows.push(PageRow::selectable(
-            RowKind::Setting("vip_auto".into()),
-            "自动领取每日 VIP",
-            self.vip_status_line(),
-            if self.vip_persisted.auto_enabled { "开" } else { "关" }.to_string(),
+            RowKind::Setting("provider_session_file".into()),
+            "酷狗会话文件（JSON）",
+            "留空使用默认 <data_dir>/kugou_session.json（也支持 KUGOU_SESSION_FILE 环境变量）；修改后自动重启",
+            text_or(self.cfg.provider.kugou_session_file.as_deref().unwrap_or(""), "默认"),
         ));
         rows.push(PageRow::selectable(
-            RowKind::Setting("vip_now".into()),
-            "立即领取每日 VIP",
-            format!("方式：{} · 查记录 → 领取 → 升级概念版 VIP", self.vip_mode_label()),
-            "Enter".to_string(),
+            RowKind::Setting("sync_url".into()),
+            "自定义同步地址（URL）",
+            "留空：在线模式使用酷狗账号云端（「我喜欢」+ 歌单），Mock 模式使用本地共享目录；填写 http(s) URL 则改用远程快照接口",
+            if custom_url.is_empty() { "未设置".to_string() } else { custom_url.clone() },
         ));
         rows.push(PageRow::selectable(
-            RowKind::Setting("vip_account".into()),
-            "账号与 VIP 详情",
-            self.vip_identity_label(),
-            "→".to_string(),
-        ));
-
-        rows.push(PageRow::header("数据与帮助"));
-        rows.push(PageRow::selectable(
-            RowKind::Setting("help".into()),
-            "快捷键与帮助",
-            "完整键位、鼠标操作、焦点规则",
-            "?".to_string(),
+            RowKind::Setting("sync_token".into()),
+            "同步令牌（Bearer Token）",
+            "自定义 HTTP 同步接口的 Authorization: Bearer 令牌（可选；保存后立即生效，界面掩码显示）",
+            if self.configured_sync_token().is_empty() { "未设置".to_string() } else { "已设置".to_string() },
         ));
         rows.push(PageRow::selectable(
             RowKind::Setting("data_dir".into()),
             "数据与配置路径",
             format!("配置：{}", self.paths.config_file.display()),
             self.paths.data_dir.display().to_string(),
+        ));
+
+        rows.push(PageRow::header("帮助与退出"));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("help".into()),
+            "快捷键与帮助",
+            "完整键位、鼠标操作、焦点规则",
+            "?".to_string(),
         ));
         rows.push(PageRow::selectable(
             RowKind::Setting("quit".into()),

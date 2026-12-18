@@ -21,7 +21,7 @@ pub fn render_hint_bar(frame: &mut Frame, app: &mut App, area: Rect, _content_ar
         return;
     }
     let theme = app.theme;
-    let bg = C_PANEL_HI;
+    let bg = c_panel_hi();
     frame.render_widget(Paragraph::new("").style(Style::default().bg(bg)), area);
 
     let chips = hint_chips(app);
@@ -36,8 +36,8 @@ pub fn render_hint_bar(frame: &mut Frame, app: &mut App, area: Rect, _content_ar
     let budget = left_w as usize;
 
     let key_style = Style::default().fg(theme.accent).bg(bg).add_modifier(Modifier::BOLD);
-    let desc_style = Style::default().fg(C_TEXT).bg(bg);
-    let sep_style = Style::default().fg(C_BORDER).bg(bg);
+    let desc_style = Style::default().fg(c_text()).bg(bg);
+    let sep_style = Style::default().fg(c_border()).bg(bg);
     let mut spans: Vec<Span<'static>> = Vec::new();
     spans.push(Span::styled(" ", Style::default().bg(bg)));
     let mut x = 1usize;
@@ -49,7 +49,7 @@ pub fn render_hint_bar(frame: &mut Frame, app: &mut App, area: Rect, _content_ar
         let sep_w = if first { 0 } else { 3 };
         if x + sep_w + chip_w > budget {
             if x + 2 <= budget {
-                spans.push(Span::styled(" …", Style::default().fg(C_DIM).bg(bg)));
+                spans.push(Span::styled(" …", Style::default().fg(c_dim()).bg(bg)));
             }
             break;
         }
@@ -75,7 +75,7 @@ pub fn render_hint_bar(frame: &mut Frame, app: &mut App, area: Rect, _content_ar
         if app.overlay.is_none() {
             b.click(badge, style, app, HitAction::NavModeToggle);
         } else {
-            b.plain(badge, Style::default().fg(C_DIM).bg(bg));
+            b.plain(badge, Style::default().fg(c_dim()).bg(bg));
         }
         frame.render_widget(Paragraph::new(b.line()).style(Style::default().bg(bg)), Rect::new(bx, area.y, badge_w, 1));
     }
@@ -272,7 +272,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
                 chip(vol, "音量"),
                 chip("F", "红心"),
                 chip("A", "歌单"),
-                chip("T", "翻译"),
+                chip("T/Y", "译文"),
                 chip("V", if app.cfg.visualizer.enabled { "可视化 开" } else { "可视化" }),
                 chip("Q", "队列"),
                 chip("R", "跟随歌词"),

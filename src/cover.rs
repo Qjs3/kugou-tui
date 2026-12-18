@@ -92,13 +92,26 @@ impl DecodedCover {
 }
 
 /// Decode image bytes off the UI thread. Never panics on bad input.
+///
+/// The Kitty graphics protocol transport in this app uses `f=100` (PNG data),
+/// so any non-PNG input (e.g. online Kugou JPEG/WebP covers) is re-encoded to
+/// PNG here. `rgba` keeps the decoded pixels for half-block / ASCII fallbacks.
 pub fn decode_cover(key: &str, bytes: Vec<u8>) -> Result<DecodedCover, String> {
     let img = image::load_from_memory(&bytes).map_err(|e| format!("封面解码失败: {e}"))?;
-    let rgba = img.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let raw = rgba.into_raw();
+    let rgba_img = img.to_rgba8();
+    let (width, height) = rgba_img.dimensions();
+    let png = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        bytes
+    } else {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(rgba_img.clone())
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .map_err(|e| format!("封面转 PNG 失败: {e}"))?;
+        out
+    };
+    let raw = rgba_img.into_raw();
     let accent = dominant_color(&raw, width, height);
-    Ok(DecodedCover { key: key.to_string(), png: bytes, width, height, rgba: raw, accent })
+    Ok(DecodedCover { key: key.to_string(), png, width, height, rgba: raw, accent })
 }
 
 /// Material-style dominant colour: quantise opaque pixels into coarse RGB
@@ -378,6 +391,21 @@ mod tests {
         let c = dominant_color(&raw, 20, 20);
         assert!(c.0 > 180 && c.1 < 90 && c.2 < 110, "expected red-dominant, got {c:?}");
         assert_eq!(dominant_color(&[], 0, 0), (37, 99, 235));
+    }
+
+    #[test]
+    fn decode_cover_converts_jpeg_to_png_for_kitty() {
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([200, 40, 80])));
+        let mut jpeg = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+        assert!(!jpeg.starts_with(&[0x89, b'P', b'N', b'G']));
+        let decoded = decode_cover("online-cover", jpeg).unwrap();
+        assert!(decoded.png.starts_with(&[0x89, b'P', b'N', b'G']), "Kitty payload must be PNG even for JPEG input");
+        assert_eq!((decoded.width, decoded.height), (8, 8));
+        let decoded_png = image::load_from_memory(&decoded.png).unwrap();
+        assert_eq!(decoded_png.width(), 8);
+        // RGBA pixels remain available for half-block mode.
+        assert!(decoded.image().is_some());
     }
 
     #[test]

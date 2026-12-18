@@ -12,7 +12,8 @@ sidebar_collapsed = false
 cover_protocol = "auto"
 # 主题：midnight（固定高对比暗色）| cover（跟随封面，由 follow_cover_theme 控制）
 theme = "midnight"
-# 跟随封面动态取色：量化封面主色 → 亮度拟合 → WCAG AA 对比度校验（≥ 4.5:1）
+# 跟随封面整体界面 Material Design 3 动态取色：由封面主色生成 MD3 色调板，
+# 覆盖背景 / 面板 / 边框 / 文字 / 悬停选中 / 强调色 / 语义色（WCAG AA 对比度校验）
 # 设置页「主题」Enter 可直接切换；封面加载完成后生效
 follow_cover_theme = false
 # 导航键模式（F2 切换）：

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::TestBackend;
-use ratatui::style::{Color, Modifier};
+use ratatui::style::Modifier;
 use ratatui::Terminal;
 
 use kugou_tui::app::*;
@@ -1451,7 +1451,7 @@ fn word_level_highlight_marks_sung_current_and_upcoming_words() {
             found_current = true;
         }
         // 漫: upcoming -> plain white bold text
-        if man.fg == Color::White && man.bg == bg && man.modifier.contains(Modifier::BOLD) && !man.modifier.contains(Modifier::UNDERLINED) {
+        if man.fg == theme.text && man.bg == bg && man.modifier.contains(Modifier::BOLD) && !man.modifier.contains(Modifier::UNDERLINED) {
             found_upcoming = true;
         }
         // The row is horizontally centered inside the right column: 潮 starts right of
@@ -2022,4 +2022,142 @@ fn settings_text_input_and_restart_settings_work() {
     assert!(h.app.restart_requested);
     let saved = Config::load_or_default(&h.app.paths.config_file).unwrap();
     assert_eq!(saved.audio.mpv_bin, "/usr/bin/mpv");
+}
+
+
+#[test]
+fn nowplaying_translation_button_bottom_right_and_shortcuts() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(450);
+    h.app.navigate(Route::NowPlaying);
+    let s = plain_lines(&h.render(100, 32));
+    assert!(s.contains("译文：显示"), "translation button should be visible:\n{s}");
+    let hit = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::ToggleTranslation)
+        .cloned()
+        .expect("translation toggle hit region");
+    // Sits at the bottom-right corner, directly above the last progress row.
+    assert_eq!(hit.rect.x + hit.rect.width, 100, "button should be right-aligned");
+    assert_eq!(hit.rect.y, 30, "button should be in the bottom-right corner above progress");
+    // Mouse click toggles and persists.
+    assert!(h.click_action(|a| matches!(a, HitAction::ToggleTranslation)));
+    assert!(!h.app.cfg.lyrics.show_translation);
+    let s2 = plain_lines(&h.render(100, 32));
+    assert!(s2.contains("译文：隐藏"), "button label should reflect off state:\n{s2}");
+    assert!(s2.contains("Y") || s2.contains("T"));
+    // Shortcut Y and T both toggle, Y is an alias for T.
+    h.key(KeyCode::Char('y'));
+    assert!(h.app.cfg.lyrics.show_translation);
+    h.key(KeyCode::Char('t'));
+    assert!(!h.app.cfg.lyrics.show_translation);
+}
+
+#[test]
+fn lyrics_scroll_animates_smoothly_between_lines() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(400);
+    // Pause so seeking stays put while we inspect animation.
+    h.key(KeyCode::Char(' '));
+    let eff = h.app.player.seek(0);
+    h.app.apply_effects(eff);
+    h.pump(20);
+    h.app.navigate(Route::NowPlaying);
+    let _ = h.render(100, 32);
+    let initial_top = h.app.lyric_scroll;
+    let last_ms = h
+        .app
+        .lyric
+        .doc
+        .lines
+        .iter()
+        .rev()
+        .find(|l| !l.text.is_empty())
+        .map(|l| l.start_ms)
+        .unwrap_or(10_000);
+    let eff = h.app.player.seek(last_ms + 50);
+    h.app.apply_effects(eff);
+    h.pump(20);
+    let _ = h.render(100, 32);
+    assert!(h.app.lyric_scroll_animating, "line jump must start a smooth scroll animation");
+    let target = h.app.lyric_scroll_anim_to;
+    assert!(target > initial_top as f32 + 2.0, "expected a multi-row jump: {initial_top} -> {target}");
+    assert!(
+        (h.app.lyric_scroll as f32) < target - 1.0,
+        "first frame should be mid-animation, not an instant jump (top={}, target={})",
+        h.app.lyric_scroll,
+        target
+    );
+    // Mid-animation: still animating and partway between start and target.
+    std::thread::sleep(Duration::from_millis(120));
+    let _ = h.render(100, 32);
+    assert!(h.app.lyric_scroll_animating, "animation should still be running at ~120ms");
+    let mid = h.app.lyric_scroll as f32;
+    assert!(mid > initial_top as f32 - 1.0 && mid < target + 1.0);
+    // After the full duration it settles exactly on the target row.
+    std::thread::sleep(Duration::from_millis(360));
+    let _ = h.render(100, 32);
+    assert!(!h.app.lyric_scroll_animating, "animation should finish after ~400ms");
+    assert_eq!(h.app.lyric_scroll, target.round() as i64);
+}
+
+#[test]
+fn dynamic_theme_applies_material_palette_to_whole_interface() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(450);
+    h.app.activate_setting("theme");
+    let theme = h.app.theme;
+    assert_eq!(theme.name, "cover");
+    let (_, cells, _w) = h.render_full(140, 40);
+    let has_bg = cells.iter().any(|c| c.bg == theme.bg);
+    let has_panel = cells.iter().any(|c| c.bg == theme.panel);
+    let has_panel_hi = cells.iter().any(|c| c.bg == theme.panel_hi);
+    let has_border = cells.iter().any(|c| c.fg == theme.border || c.bg == theme.border);
+    assert!(has_bg, "background cells should use the dynamic MD3 background {:?}", theme.bg);
+    assert!(has_panel, "panels should use the dynamic MD3 surface {:?}", theme.panel);
+    assert!(has_panel_hi, "elevated panels should use the dynamic MD3 surface {:?}", theme.panel_hi);
+    assert!(has_border, "borders should use the dynamic MD3 outline {:?}", theme.border);
+    assert_ne!(theme.bg, kugou_tui::ui::C_BG, "dynamic background must differ from fixed midnight");
+    // The old fixed palette should no longer fill the screen background.
+    let old_bg_cells = cells.iter().filter(|c| c.bg == kugou_tui::ui::C_BG).count();
+    let new_bg_cells = cells.iter().filter(|c| c.bg == theme.bg).count();
+    assert!(new_bg_cells > old_bg_cells, "whole interface should be tinted, old bg cells={old_bg_cells}, new bg cells={new_bg_cells}");
+}
+
+#[test]
+fn settings_has_dedicated_debug_section() {
+    let mut h = Harness::new(false);
+    h.key(KeyCode::Char('8'));
+    let rows = h.app.settings_rows();
+    let debug_idx = rows
+        .iter()
+        .position(|r| matches!(r.kind, RowKind::Header) && r.title.contains("调试（Debug）"))
+        .expect("settings should have a dedicated Debug section");
+    let before_ids: Vec<String> = rows[..debug_idx]
+        .iter()
+        .filter_map(|r| match &r.kind {
+            RowKind::Setting(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let after_ids: Vec<String> = rows[debug_idx + 1..]
+        .iter()
+        .filter_map(|r| match &r.kind {
+            RowKind::Setting(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    // Normal feature settings stay outside Debug.
+    assert!(before_ids.contains(&"translation".to_string()));
+    assert!(before_ids.contains(&"provider_kind".to_string()));
+    // Technical/debug settings live in the independent Debug section.
+    for id in ["audio_backend", "audio_mpv_bin", "audio_mpv_ao", "audio_mpv_extra_args", "audio_ffmpeg_bin", "provider_session_file", "sync_url", "sync_token", "data_dir"] {
+        assert!(after_ids.contains(&id.to_string()), "{id} should be inside Debug section; after={after_ids:?}");
+        assert!(!before_ids.contains(&id.to_string()), "{id} should not be before Debug");
+    }
 }

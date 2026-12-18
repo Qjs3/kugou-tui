@@ -360,6 +360,7 @@ impl App {
                         self.lyric_scroll = (self.lyric_scroll + delta).clamp(-2000, 1_000_000);
                         if self.lyric.follow {
                             self.lyric.follow = false;
+                            self.lyric_scroll_anim_animating_stop();
                             self.toast("已暂停歌词跟随 · 按 R 或点击「恢复跟随」继续", false);
                         }
                     }
@@ -716,7 +717,7 @@ impl App {
             KeyCode::Char('D') if !ctrl && !alt => self.download_target(),
             KeyCode::Char('z') if !ctrl && !alt => self.queue_target(false),
             KeyCode::Char('Z') if !ctrl && !alt => self.queue_target(true),
-            KeyCode::Char('t') | KeyCode::Char('T') if !ctrl && !alt => self.toggle_translation(),
+            KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('y') | KeyCode::Char('Y') if !ctrl && !alt => self.toggle_translation(),
             KeyCode::Char('v') | KeyCode::Char('V') if !ctrl && !alt => self.toggle_visualizer(),
             KeyCode::Char('q') | KeyCode::Char('Q') if !ctrl && !alt => self.toggle_queue_drawer(),
             KeyCode::Char('r') | KeyCode::Char('R') if !ctrl && !alt && self.route == Route::NowPlaying => {
@@ -1747,6 +1748,7 @@ impl App {
                 self.lyric.follow = true;
                 self.toast("歌词跟随已恢复", false);
             }
+            HitAction::ToggleTranslation => self.toggle_translation(),
             HitAction::PageRow(sel) => {
                 if self.focus != FocusPane::Content {
                     self.focus = FocusPane::Content;
@@ -1912,6 +1914,7 @@ impl App {
                 self.lyric_scroll = (self.lyric_scroll + d).clamp(-2000, 1_000_000);
                 if self.lyric.follow {
                     self.lyric.follow = false;
+                    self.lyric_scroll_anim_animating_stop();
                     self.toast("已暂停歌词跟随 · 按 R 或点击「恢复跟随」继续", false);
                 }
                 return;

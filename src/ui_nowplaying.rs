@@ -58,7 +58,7 @@ pub fn render_now_playing(frame: &mut Frame, app: &mut App, area: Rect) {
     for y in main_rect.y..main_rect.y + main_rect.height {
         if let Some(cell) = frame.buffer_mut().cell_mut((sep_x, y)) {
             cell.set_symbol("│");
-            cell.set_style(Style::default().fg(C_BORDER).bg(C_BG));
+            cell.set_style(Style::default().fg(c_border()).bg(c_bg()));
         }
     }
 
@@ -106,8 +106,8 @@ fn render_left_column(frame: &mut Frame, app: &mut App, area: Rect) {
     // 1) Top: song name, centered in the column, no decorative styling.
     {
         let (name, style) = match &current_song {
-            Some(s) => (s.title.clone(), Style::default().fg(C_TEXT).bg(C_BG).add_modifier(Modifier::BOLD)),
-            None => ("未在播放".to_string(), Style::default().fg(C_MUTED).bg(C_BG).add_modifier(Modifier::BOLD)),
+            Some(s) => (s.title.clone(), Style::default().fg(c_text()).bg(c_bg()).add_modifier(Modifier::BOLD)),
+            None => ("未在播放".to_string(), Style::default().fg(c_muted()).bg(c_bg()).add_modifier(Modifier::BOLD)),
         };
         let text = truncate_display(&name, inner_w as usize);
         let lead = (inner_w as usize).saturating_sub(sw(&text)) / 2;
@@ -119,7 +119,7 @@ fn render_left_column(frame: &mut Frame, app: &mut App, area: Rect) {
     let cover_x = inner_x + inner_w.saturating_sub(outer_w) / 2;
     let cover_y = top + 2;
     let outer_rect = Rect::new(cover_x, cover_y, outer_w, outer_h);
-    let border = Block::bordered().border_style(Style::default().fg(C_BORDER).bg(C_BG)).style(base_style());
+    let border = Block::bordered().border_style(Style::default().fg(c_border()).bg(c_bg())).style(base_style());
     frame.render_widget(border, outer_rect);
     let interior = Rect::new(cover_x + 1, cover_y + 1, inner_cols, inner_rows);
     draw_cover_interior(frame, app, interior, "np");
@@ -183,7 +183,7 @@ fn draw_cover_interior(frame: &mut Frame, app: &mut App, rect: Rect, key_prefix:
                 if let Some(img) = cover.image() {
                     let lines: Vec<Line<'static>> = ascii_art(&img, rect.width, rect.height)
                         .into_iter()
-                        .map(|l| Line::styled(l, Style::default().fg(app.theme.accent).bg(C_BG)))
+                        .map(|l| Line::styled(l, Style::default().fg(app.theme.accent).bg(c_bg())))
                         .collect();
                     frame.render_widget(Paragraph::new(lines).style(base_style()), rect);
                 }
@@ -212,7 +212,7 @@ fn draw_cover_placeholder(frame: &mut Frame, app: &App, rect: Rect) {
     frame.render_widget(
         Paragraph::new(Line::styled(
             truncate_display(label, rect.width as usize),
-            Style::default().fg(C_DIM).bg(C_BG),
+            Style::default().fg(c_dim()).bg(c_bg()),
         ))
         .alignment(Alignment::Center)
         .style(base_style()),
@@ -231,8 +231,8 @@ fn render_transport_row(frame: &mut Frame, app: &mut App, inner_x: u16, inner_w:
         return;
     }
     let start_x = inner_x + (inner_w - group_w as u16) / 2;
-    let normal = Style::default().fg(if has_track { C_TEXT } else { C_DIM }).bg(C_BG).add_modifier(Modifier::BOLD);
-    let primary = Style::default().fg(if has_track { theme.accent } else { C_DIM }).bg(C_BG).add_modifier(Modifier::BOLD);
+    let normal = Style::default().fg(if has_track { c_text() } else { c_dim() }).bg(c_bg()).add_modifier(Modifier::BOLD);
+    let primary = Style::default().fg(if has_track { theme.accent } else { c_dim() }).bg(c_bg()).add_modifier(Modifier::BOLD);
 
     let mut b = LineBuild::new(start_x, y, group_w as u16);
     if has_track {
@@ -298,17 +298,17 @@ fn render_function_row(frame: &mut Frame, app: &mut App, inner_x: u16, inner_w: 
         return;
     }
     let start_x = inner_x + (inner_w - total as u16) / 2;
-    let btn = Style::default().fg(C_TEXT).bg(C_BG).add_modifier(Modifier::BOLD);
-    let dis = Style::default().fg(C_DIM).bg(C_BG);
+    let btn = Style::default().fg(c_text()).bg(c_bg()).add_modifier(Modifier::BOLD);
+    let dis = Style::default().fg(c_dim()).bg(c_bg());
     let like_style = if fav {
-        Style::default().fg(C_PINK).bg(C_BG).add_modifier(Modifier::BOLD)
+        Style::default().fg(c_pink()).bg(c_bg()).add_modifier(Modifier::BOLD)
     } else if has_track {
         btn
     } else {
         dis
     };
     let mode_style = if has_track {
-        Style::default().fg(theme.accent2).bg(C_BG).add_modifier(Modifier::BOLD)
+        Style::default().fg(theme.accent2).bg(c_bg()).add_modifier(Modifier::BOLD)
     } else {
         dis
     };
@@ -380,7 +380,7 @@ fn render_viz_flat(frame: &mut Frame, app: &mut App, rect: Rect, theme: Theme) {
                         }
                     }
                     let ch = if mask == 0 { ' ' } else { char::from_u32(0x2800 + mask).unwrap_or(' ') };
-                    spans.push(Span::styled(ch.to_string(), Style::default().fg(color).bg(C_BG)));
+                    spans.push(Span::styled(ch.to_string(), Style::default().fg(color).bg(c_bg())));
                 }
                 lines.push(Line::from(spans));
             }
@@ -391,7 +391,7 @@ fn render_viz_flat(frame: &mut Frame, app: &mut App, rect: Rect, theme: Theme) {
                 let mut spans: Vec<Span<'static>> = Vec::with_capacity(w);
                 for level in &cols {
                     let fill = level * rows as f32 - from_bottom;
-                    let style = Style::default().fg(color).bg(C_BG);
+                    let style = Style::default().fg(color).bg(c_bg());
                     if fill >= 1.0 {
                         spans.push(Span::styled("█", style));
                     } else if fill > 0.05 {
@@ -411,10 +411,10 @@ fn render_viz_flat(frame: &mut Frame, app: &mut App, rect: Rect, theme: Theme) {
                 for level in &cols {
                     let fill = level * rows as f32 - from_bottom;
                     if fill >= 1.0 {
-                        spans.push(Span::styled("█", Style::default().fg(color).bg(C_BG)));
+                        spans.push(Span::styled("█", Style::default().fg(color).bg(c_bg())));
                     } else if fill > 0.0 {
                         let idx = ((fill * 7.0).round() as usize).clamp(0, 7);
-                        spans.push(Span::styled(ramp[idx].to_string(), Style::default().fg(color).bg(C_BG)));
+                        spans.push(Span::styled(ramp[idx].to_string(), Style::default().fg(color).bg(c_bg())));
                     } else {
                         spans.push(Span::styled(" ", base_style()));
                     }
@@ -575,6 +575,52 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
     if rect.width < 8 || rect.height == 0 {
         return;
     }
+    // Reserve the bottom-right cell of the lyrics pane for the translation
+    // toggle button (directly above the full-width progress bar).
+    let footer_h: u16 = if rect.height >= 4 { 1 } else { 0 };
+    let content_h = rect.height.saturating_sub(footer_h);
+    let content_rect = Rect::new(rect.x, rect.y, rect.width, content_h);
+    render_lyrics_content(frame, app, content_rect);
+    if footer_h > 0 {
+        render_translation_button(
+            frame,
+            app,
+            Rect::new(rect.x, rect.y + content_h, rect.width, 1),
+        );
+    }
+}
+
+/// Bottom-right clickable button: toggles whether lyric translations are shown.
+/// Shortcut: T or Y.
+fn render_translation_button(frame: &mut Frame, app: &mut App, rect: Rect) {
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    frame.render_widget(Paragraph::new("").style(base_style()), rect);
+    let on = app.cfg.lyrics.show_translation;
+    let label = if on { " 译文：显示 [T/Y] " } else { " 译文：隐藏 [T/Y] " };
+    let w = sw(label) as u16;
+    if w == 0 || w > rect.width {
+        return;
+    }
+    let x = rect.x + rect.width - w;
+    let style = if on {
+        Style::default().fg(app.theme.accent_fg).bg(app.theme.accent).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(c_muted()).bg(c_panel_hi())
+    };
+    let mut b = LineBuild::new(x, rect.y, w);
+    b.click(label, style, app, HitAction::ToggleTranslation);
+    frame.render_widget(
+        Paragraph::new(b.line()).style(Style::default().bg(c_bg())),
+        Rect::new(x, rect.y, w, 1),
+    );
+}
+
+fn render_lyrics_content(frame: &mut Frame, app: &mut App, rect: Rect) {
+    if rect.width < 8 || rect.height == 0 {
+        return;
+    }
     let theme = app.theme;
     frame.render_widget(Block::default().style(base_style()), rect);
 
@@ -584,9 +630,9 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
                 frame,
                 rect,
                 vec![
-                    Line::styled("未在播放", Style::default().fg(C_TEXT).add_modifier(Modifier::BOLD)),
+                    Line::styled("未在播放", Style::default().fg(c_text()).add_modifier(Modifier::BOLD)),
                     Line::raw(""),
-                    Line::styled("播放一首歌后，这里会居中显示同步歌词", Style::default().fg(C_MUTED)),
+                    Line::styled("播放一首歌后，这里会居中显示同步歌词", Style::default().fg(c_muted())),
                 ],
             );
             return;
@@ -595,7 +641,7 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
             centered_message(
                 frame,
                 rect,
-                vec![Line::styled("歌词加载中…", Style::default().fg(C_MUTED).add_modifier(Modifier::BOLD))],
+                vec![Line::styled("歌词加载中…", Style::default().fg(c_muted()).add_modifier(Modifier::BOLD))],
             );
             return;
         }
@@ -604,9 +650,9 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
                 frame,
                 rect,
                 vec![
-                    Line::styled("暂无歌词", Style::default().fg(C_TEXT).add_modifier(Modifier::BOLD)),
+                    Line::styled("暂无歌词", Style::default().fg(c_text()).add_modifier(Modifier::BOLD)),
                     Line::raw(""),
-                    Line::styled("这首歌没有提供歌词，不影响继续播放", Style::default().fg(C_MUTED)),
+                    Line::styled("这首歌没有提供歌词，不影响继续播放", Style::default().fg(c_muted())),
                 ],
             );
             return;
@@ -618,7 +664,7 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
                 vec![
                     Line::styled("♪  纯音乐，请欣赏  ♪", Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)),
                     Line::raw(""),
-                    Line::styled("闭上眼睛，让旋律带路", Style::default().fg(C_MUTED)),
+                    Line::styled("闭上眼睛，让旋律带路", Style::default().fg(c_muted())),
                 ],
             );
             return;
@@ -628,10 +674,10 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
                 frame,
                 rect,
                 vec![
-                    Line::styled("歌词解析失败", Style::default().fg(C_ERROR).add_modifier(Modifier::BOLD)),
+                    Line::styled("歌词解析失败", Style::default().fg(c_error()).add_modifier(Modifier::BOLD)),
                     Line::raw(""),
-                    Line::styled(truncate_display(e, rect.width.saturating_sub(4) as usize), Style::default().fg(C_MUTED)),
-                    Line::styled("歌词不可用不会影响播放；请检查 LRC / KRC 时间戳", Style::default().fg(C_DIM)),
+                    Line::styled(truncate_display(e, rect.width.saturating_sub(4) as usize), Style::default().fg(c_muted())),
+                    Line::styled("歌词不可用不会影响播放；请检查 LRC / KRC 时间戳", Style::default().fg(c_dim())),
                 ],
             );
             return;
@@ -652,9 +698,9 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
         let label = "已暂停跟随 · 按 R 或点击此处恢复跟随";
         let lead = (rect.width as usize).saturating_sub(sw(label)) / 2;
         let style = if hovered {
-            Style::default().fg(theme.accent).bg(C_BG).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            Style::default().fg(theme.accent).bg(c_bg()).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
-            Style::default().fg(C_WARN).bg(C_BG).add_modifier(Modifier::BOLD)
+            Style::default().fg(c_warn()).bg(c_bg()).add_modifier(Modifier::BOLD)
         };
         let line = Line::styled(format!("{}{}", " ".repeat(lead), label), style);
         frame.render_widget(Paragraph::new(line).style(base_style()), banner_rect);
@@ -681,14 +727,48 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
     let center_row = vis / 2;
     let min_top = -vis;
     let max_top = (rows.len() as i64 - 1).max(min_top);
-    let top = if app.lyric.follow {
-        (anchor - center_row).clamp(min_top, max_top)
+    // Smooth scrolling: when following playback the target row is eased toward
+    // over ~400ms; the runtime shortens its tick interval while animating.
+    let target_row = (anchor - center_row).clamp(min_top, max_top) as f32;
+    if app.lyric.follow {
+        let now = std::time::Instant::now();
+        if !app.lyric_scroll_anim_initialized {
+            // First frame after opening the player / loading a new song snaps
+            // straight to the centre; only subsequent line changes animate.
+            app.lyric_scroll_anim_initialized = true;
+            app.lyric_scroll_anim_from = target_row;
+            app.lyric_scroll_anim_to = target_row;
+            app.lyric_scroll_animating = false;
+        } else if (target_row - app.lyric_scroll_anim_to).abs() > 0.01 {
+            let current = if app.lyric_scroll_animating {
+                app.lyric_scroll_visual(now)
+            } else {
+                app.lyric_scroll_anim_to
+            };
+            app.lyric_scroll_anim_from = current;
+            app.lyric_scroll_anim_to = target_row;
+            app.lyric_scroll_anim_start = now;
+            app.lyric_scroll_animating = true;
+        }
+        let current = if app.lyric_scroll_animating {
+            if now.saturating_duration_since(app.lyric_scroll_anim_start).as_millis() >= app.lyric_scroll_anim_ms as u128 {
+                app.lyric_scroll_animating = false;
+                app.lyric_scroll_anim_from = app.lyric_scroll_anim_to;
+                app.lyric_scroll_anim_to
+            } else {
+                app.lyric_scroll_visual(now)
+            }
+        } else {
+            app.lyric_scroll_anim_to
+        };
+        app.lyric_scroll = current.round() as i64;
     } else {
-        app.lyric_scroll.clamp(min_top, max_top)
-    };
-    if app.lyric.follow || top != app.lyric_scroll {
-        app.lyric_scroll = top;
+        app.lyric_scroll_anim_initialized = false;
+        app.lyric_scroll_animating = false;
+        app.lyric_scroll = app.lyric_scroll.clamp(min_top, max_top);
+        app.lyric_scroll_anim_to = app.lyric_scroll as f32;
     }
+    let top = app.lyric_scroll;
 
     // Clear the lyrics pane (base background).
     {
@@ -726,8 +806,8 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
         // Active line with word timings: per-word karaoke colours, still centered.
         if is_active && row.kind == DispKind::Orig {
             if let Some(marks) = &row.marks {
-                let base = Style::default().fg(Color::White).bg(C_BG).add_modifier(Modifier::BOLD);
-                let sung = Style::default().fg(theme.accent).bg(C_BG).add_modifier(Modifier::BOLD);
+                let base = Style::default().fg(c_text()).bg(c_bg()).add_modifier(Modifier::BOLD);
+                let sung = Style::default().fg(theme.accent).bg(c_bg()).add_modifier(Modifier::BOLD);
                 let current = Style::default()
                     .fg(theme.accent_fg)
                     .bg(theme.accent)
@@ -772,7 +852,7 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
                 }
                 flush(&mut spans, cur_class, &mut acc);
                 if hovered {
-                    spans.push(Span::styled(" ", Style::default().bg(C_BG).add_modifier(Modifier::UNDERLINED)));
+                    spans.push(Span::styled(" ", Style::default().bg(c_bg()).add_modifier(Modifier::UNDERLINED)));
                 }
                 frame.render_widget(Paragraph::new(Line::from(spans)).style(base_style()), row_rect);
                 app.hit_regions.push(HitRegion { rect: row_rect, action: HitAction::LyricRow(row.line_idx) });
@@ -781,15 +861,15 @@ fn render_lyrics_centered(frame: &mut Frame, app: &mut App, rect: Rect) {
         }
 
         let mut style = match (row.kind, is_active) {
-            (DispKind::Orig, true) => Style::default().fg(theme.accent).bg(C_BG).add_modifier(Modifier::BOLD),
+            (DispKind::Orig, true) => Style::default().fg(theme.accent).bg(c_bg()).add_modifier(Modifier::BOLD),
             (DispKind::Orig, false) => Style::default()
-                .fg(if distance <= 1 { C_TEXT } else if distance <= 3 { C_MUTED } else { C_DIM })
-                .bg(C_BG),
-            (DispKind::Trans, true) => Style::default().fg(theme.accent2).bg(C_BG).add_modifier(Modifier::BOLD),
+                .fg(if distance <= 1 { c_text() } else if distance <= 3 { c_muted() } else { c_dim() })
+                .bg(c_bg()),
+            (DispKind::Trans, true) => Style::default().fg(theme.accent2).bg(c_bg()).add_modifier(Modifier::BOLD),
             (DispKind::Trans, false) => Style::default()
-                .fg(if distance <= 1 { C_MUTED } else { C_DIM })
-                .bg(C_BG),
-            (DispKind::Spacer, _) => Style::default().bg(C_BG),
+                .fg(if distance <= 1 { c_muted() } else { c_dim() })
+                .bg(c_bg()),
+            (DispKind::Spacer, _) => Style::default().bg(c_bg()),
         };
         if hovered {
             style = style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
@@ -816,7 +896,7 @@ fn render_bottom_progress(frame: &mut Frame, app: &mut App, rect: Rect) {
 
     let left_label = if has_track { fmt_ms(pos) } else { "--:--".to_string() };
     let right_label = if has_track && duration > 0 { fmt_ms(duration) } else { "--:--".to_string() };
-    let time_style = if has_track { Style::default().fg(C_MUTED).bg(C_BG) } else { Style::default().fg(C_DIM).bg(C_BG) };
+    let time_style = if has_track { Style::default().fg(c_muted()).bg(c_bg()) } else { Style::default().fg(c_dim()).bg(c_bg()) };
 
     // "00:12 " + bar + " 00:36" spans the entire page width.
     let fixed = 5 + 1 + 1 + 6;
@@ -834,17 +914,17 @@ fn render_bottom_progress(frame: &mut Frame, app: &mut App, rect: Rect) {
     spans.push(Span::styled(format!("{left_label} "), time_style));
     if has_track {
         let played_style = Style::default()
-            .fg(if hovered { Color::White } else { theme.accent })
-            .bg(C_BG)
+            .fg(if hovered { c_text() } else { theme.accent })
+            .bg(c_bg())
             .add_modifier(Modifier::BOLD);
-        let thumb_style = Style::default().fg(Color::White).bg(C_BG).add_modifier(Modifier::BOLD);
-        let rest_style = Style::default().fg(if hovered { C_MUTED } else { C_DIM }).bg(C_BG);
+        let thumb_style = Style::default().fg(c_text()).bg(c_bg()).add_modifier(Modifier::BOLD);
+        let rest_style = Style::default().fg(if hovered { c_muted() } else { c_dim() }).bg(c_bg());
         spans.push(Span::styled("━".repeat(filled), played_style));
         spans.push(Span::styled(if hovered { "◉" } else { "●" }.to_string(), thumb_style));
         spans.push(Span::styled("─".repeat(bar_w.saturating_sub(filled + 1)), rest_style));
         app.hit_regions.push(HitRegion { rect: bar_rect, action: HitAction::ProgressBar });
     } else {
-        spans.push(Span::styled("─".repeat(bar_w), Style::default().fg(C_BORDER).bg(C_BG)));
+        spans.push(Span::styled("─".repeat(bar_w), Style::default().fg(c_border()).bg(c_bg())));
     }
     spans.push(Span::styled(format!(" {right_label}"), time_style));
     frame.render_widget(Paragraph::new(Line::from(spans)).style(base_style()), rect);
@@ -852,5 +932,5 @@ fn render_bottom_progress(frame: &mut Frame, app: &mut App, rect: Rect) {
 
 // Re-export used by other UI modules (cover tile accents).
 pub fn accent_for_pub(app: &App) -> Color {
-    app.cover_loaded.as_ref().map(|c| rgb(c.accent)).unwrap_or(Color::Rgb(37, 99, 235))
+    app.cover_loaded.as_ref().map(|c| rgb(c.accent)).unwrap_or_else(|| crate::theme::active_theme().accent)
 }

@@ -19,8 +19,8 @@ fn modal(frame: &mut Frame, area: Rect, width: u16, height: u16, title: &str, th
     let rect = Rect::new(x, y, w, h);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
-        .title(Line::styled(format!(" {title} "), Style::default().fg(theme.accent).bg(C_PANEL).add_modifier(Modifier::BOLD)))
-        .border_style(Style::default().fg(theme.accent).bg(C_PANEL))
+        .title(Line::styled(format!(" {title} "), Style::default().fg(theme.accent).bg(c_panel()).add_modifier(Modifier::BOLD)))
+        .border_style(Style::default().fg(theme.accent).bg(c_panel()))
         .style(panel_style());
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
@@ -89,16 +89,17 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("媒体键", "hjkl 模式用方向键，方向键模式用 h/l（进度）与 j/k（音量）；备用 -/= ,/."),
         Key("Home / End", "曲首 / 曲尾 · M 静音（保留原音量）"),
         Key("F", "红心收藏（选中歌曲或当前播放歌曲，乐观更新、失败回滚并提示）"),
-        Key("T / V", "歌词翻译开关 / 音频可视化开关（当前后端不支持时自动降级并提示）"),
+        Key("T 或 Y", "显示 / 隐藏歌词翻译（正在播放页右下角也有可点击按钮「译文」）；V 开关音频可视化"),
         Key("Q", "打开 / 关闭播放队列抽屉"),
         Key("z / Shift+Z", "选中歌曲（或当前歌曲）加入队列末尾 / 下一首播放；鼠标右键歌曲行 = 加入队列"),
         Key("? / Ctrl+C", "打开本帮助 / 保存并退出（Ctrl+Q 也可退出）"),
         Header("正在播放（Tab 或播放条 ▣ 展开）"),
-        Key("导航上下键", "手动滚动歌词（hjkl 模式为 J/K，方向键模式为 ↑/↓）；暂停跟随并显示恢复横幅"),
+        Key("导航上下键", "手动滚动歌词（hjkl 模式为 J/K，方向键模式为 ↑/↓）；暂停跟随并显示恢复横幅；自动跟随时逐行平滑滚动"),
         Key("R / 点击横幅", "恢复歌词自动跟随 · 点击歌词行跳转到该句时间戳并恢复跟随"),
         Key("进度", "hjkl 模式 ←/→，方向键模式 h/l（Shift ±30 秒）；Home/End 曲首尾；点击 / 拖动进度条"),
         Key("逐字高亮", "带逐字 / KRC 时间戳的歌词自动逐词着色：已唱=强调色，当前词=反色下划线，未唱=白色"),
         Key("鼠标进度条", "点击或按住拖动跳转；音质 / 倍速在设置页可切换"),
+        Key("译文按钮", "正在播放页右下角（进度条上方）：「译文：显示/隐藏 [T/Y]」可点击切换，状态持久化"),
         Key("可视化", "默认关闭，可记忆；样式可选 字符柱状 / Braille 点阵 / 色块，固定 4 行，不挤压歌词与进度条"),
         Key("真实频谱", "mpv 后端使用 FFmpeg PCM tap + FFT 分析当前曲目；没有 ffmpeg 时自动降级关闭"),
         Header("队列抽屉 / 队列页"),
@@ -113,14 +114,15 @@ fn help_entries() -> Vec<HelpEntry> {
         Header("鼠标与主题"),
         Key("悬停高亮", "指针移到按钮 / 页签 / 列表行 / 侧边栏 / 歌词行 / 进度条时高亮，离开恢复（设置页可关）"),
         Key("点击", "左键点击按钮 / 行 / 标签 / 歌词行；按住拖动进度条；右键歌曲行加入队列；滚轮滚动"),
-        Key("动态主题", "设置页「主题」可切到跟随封面：量化主色 + WCAG 对比度校验（≥ 4.5:1），封面加载后生效"),
+        Key("动态主题", "设置页「主题」可切到跟随封面：整体界面 Material Design 3 取色（背景/面板/文字/边框/强调色全部随封面变化，WCAG 校验），封面加载后生效"),
         Header("下载 · 账号 · 社区 · 云同步（P1/P2）"),
         Key("D / Shift+D", "下载主内容区选中歌曲（或当前播放歌曲），使用当前音质；下载页（6）Enter=播放/恢复/重试，C=暂停/继续，X/Delete=删除任务与文件"),
         Key("离线优先", "已完成下载的歌曲直接播放下载文件（不经过 Provider）；播放中自动预加载下一首，取消/失败保留 .part 可断点续传"),
         Key("B / C", "B 打开分类浏览（Enter 切换标签/排序/播放）· C 打开社区（当前歌曲的评论/分享/关注）"),
         Key("社区页", "N 写评论 · S 分享（弹层中 Enter 通过 OSC52 复制终端剪贴板）· Enter 点赞评论 · X/Delete 删除自己的评论"),
         Key("登录弹层", "按 0 或账号页（9）→ 登录：Mock 模式扫码 Enter 模拟确认；--provider kugou 为真实酷狗扫码（每 2 秒轮询，Enter 立即检查，R 刷新）；手机号（演示验证码 123456）、邮箱+密码（≥4 位）"),
-        Key("云同步", "账号页 → 云同步：与 <data_dir>/sync/kgm_sync.json 双向合并收藏/歌单/最近/搜索历史/关注/评论"),
+        Key("云同步", "在线模式：与酷狗云端「我喜欢」和自建歌单双向同步（收藏/歌单增删实时回写）；Mock 模式：与本地/HTTP 快照合并"),
+        Key("设置页（8）", "所有配置都在 TUI 设置页分类修改并自动保存；调试/高级选项集中在「调试（Debug）」分区"),
         Key("音质切换", "设置页切换音质后立即从当前位置重新解析当前歌曲；暂停状态保持不变"),
         Header("每日 VIP（复刻 e-cells 自动领取）"),
         Key("账号页", "侧边栏「☺」或数字 9：查看登录状态、上次结果、今日记录"),
@@ -139,7 +141,7 @@ fn help_lines_wrapped(width: usize, theme: &Theme) -> Vec<Line<'static>> {
             HelpEntry::Header(h) => {
                 out.push(Line::styled(
                     truncate_display(h, width),
-                    Style::default().fg(theme.accent2).bg(C_PANEL).add_modifier(Modifier::BOLD),
+                    Style::default().fg(theme.accent2).bg(c_panel()).add_modifier(Modifier::BOLD),
                 ));
             }
             HelpEntry::Key(k, desc) => {
@@ -152,20 +154,20 @@ fn help_lines_wrapped(width: usize, theme: &Theme) -> Vec<Line<'static>> {
                 for (i, part) in parts.into_iter().enumerate() {
                     if i == 0 {
                         out.push(Line::from(vec![
-                            Span::styled(prefix_text.clone(), Style::default().fg(theme.accent).bg(C_PANEL).add_modifier(Modifier::BOLD)),
-                            Span::styled(part, Style::default().fg(C_TEXT).bg(C_PANEL)),
+                            Span::styled(prefix_text.clone(), Style::default().fg(theme.accent).bg(c_panel()).add_modifier(Modifier::BOLD)),
+                            Span::styled(part, Style::default().fg(c_text()).bg(c_panel())),
                         ]));
                     } else {
                         out.push(Line::styled(
                             format!("{}{}", " ".repeat(actual_prefix_w), part),
-                            Style::default().fg(C_TEXT).bg(C_PANEL),
+                            Style::default().fg(c_text()).bg(c_panel()),
                         ));
                     }
                 }
             }
             HelpEntry::Text(t) => {
                 for part in wrap_display(t, width) {
-                    out.push(Line::styled(part, Style::default().fg(C_MUTED).bg(C_PANEL)));
+                    out.push(Line::styled(part, Style::default().fg(c_muted()).bg(c_panel())));
                 }
             }
         }
@@ -193,7 +195,7 @@ fn render_help(frame: &mut Frame, app: &mut App, area: Rect, scroll: usize) {
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
     let theme = app.theme;
     b.click(" Esc 关闭 ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("help_close".into()));
-    b.plain("   J/K 或滚轮滚动 · 问号 ? 可再次打开", Style::default().fg(C_DIM).bg(C_PANEL));
+    b.plain("   J/K 或滚轮滚动 · 问号 ? 可再次打开", Style::default().fg(c_dim()).bg(c_panel()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
@@ -208,7 +210,7 @@ fn render_confirm(frame: &mut Frame, app: &mut App, area: Rect, title: &str, mes
     }
     let msg_lines: Vec<Line<'static>> = wrap_display(message, inner.width.saturating_sub(2) as usize)
         .into_iter()
-        .map(|l| Line::styled(l, Style::default().fg(C_TEXT).bg(C_PANEL)))
+        .map(|l| Line::styled(l, Style::default().fg(c_text()).bg(c_panel())))
         .collect();
     let msg_area = Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(2), inner.height.saturating_sub(4));
     frame.render_widget(Paragraph::new(msg_lines).style(panel_style()), msg_area);
@@ -218,23 +220,23 @@ fn render_confirm(frame: &mut Frame, app: &mut App, area: Rect, title: &str, mes
     let yes_style = if focus_yes {
         Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+        Style::default().fg(c_text()).bg(c_panel_hi())
     };
     let no_style = if !focus_yes {
         Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+        Style::default().fg(c_text()).bg(c_panel_hi())
     };
     let mut b = LineBuild::new(inner.x + 1, btn_y, inner.width.saturating_sub(2));
     b.click(" 确定 (Enter / Y) ", yes_style, app, HitAction::OverlayButton("confirm_yes".into()));
     b.plain("    ", panel_style());
     b.click(" 取消 (Esc / N) ", no_style, app, HitAction::OverlayButton("confirm_no".into()));
-    b.plain("    Tab / ←/→ 切换焦点", Style::default().fg(C_DIM).bg(C_PANEL));
+    b.plain("    Tab / ←/→ 切换焦点", Style::default().fg(c_dim()).bg(c_panel()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 
     let hint_y = inner.y + inner.height - 1;
     frame.render_widget(
-        Paragraph::new(Line::styled("乐观更新：确认后立即生效；若写入失败会自动回滚并提示。", Style::default().fg(C_DIM).bg(C_PANEL))),
+        Paragraph::new(Line::styled("乐观更新：确认后立即生效；若写入失败会自动回滚并提示。", Style::default().fg(c_dim()).bg(c_panel()))),
         Rect::new(inner.x + 1, hint_y, inner.width.saturating_sub(2), 1),
     );
 }
@@ -258,7 +260,7 @@ fn render_queue_drawer(frame: &mut Frame, app: &mut App, area: Rect, state: Queu
         app.player.mode.label()
     );
     frame.render_widget(
-        Paragraph::new(Line::styled(truncate_display(&info, inner.width as usize), Style::default().fg(C_MUTED).bg(C_PANEL))),
+        Paragraph::new(Line::styled(truncate_display(&info, inner.width as usize), Style::default().fg(c_muted()).bg(c_panel()))),
         Rect::new(inner.x, info_y, inner.width, 1),
     );
 
@@ -301,20 +303,20 @@ fn render_queue_drawer(frame: &mut Frame, app: &mut App, area: Rect, state: Queu
     let btn_y = inner.y + inner.height - 2;
     let focus_btn = state.button_focus;
     let clear_style = if focus_btn && state.button == 0 {
-        Style::default().fg(C_DARK).bg(C_ERROR).add_modifier(Modifier::BOLD)
+        Style::default().fg(c_bg()).bg(c_error()).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(C_ERROR).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+        Style::default().fg(c_error()).bg(c_panel_hi()).add_modifier(Modifier::BOLD)
     };
     let close_style = if focus_btn && state.button == 1 {
         Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+        Style::default().fg(c_text()).bg(c_panel_hi())
     };
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
     b.click(" 清空队列 (C) ", clear_style, app, HitAction::OverlayButton("queue_clear".into()));
     b.plain("  ", panel_style());
     b.click(" 关闭 (Esc) ", close_style, app, HitAction::OverlayButton("queue_close".into()));
-    b.plain("   Tab 切换按钮焦点 · Enter 触发", Style::default().fg(C_DIM).bg(C_PANEL));
+    b.plain("   Tab 切换按钮焦点 · Enter 触发", Style::default().fg(c_dim()).bg(c_panel()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 
     let hint_y = inner.y + inner.height - 1;
@@ -324,7 +326,7 @@ fn render_queue_drawer(frame: &mut Frame, app: &mut App, area: Rect, state: Queu
         "J/K 或 ↑/↓ 选择 · Shift+J/K 上移/下移 · X/Delete 移除 · C 清空 · Enter 播放 · 列表外按 z / 右键歌曲行可加入队列"
     };
     frame.render_widget(
-        Paragraph::new(Line::styled(truncate_display(hint, inner.width as usize), Style::default().fg(C_DIM).bg(C_PANEL))),
+        Paragraph::new(Line::styled(truncate_display(hint, inner.width as usize), Style::default().fg(c_dim()).bg(c_panel()))),
         Rect::new(inner.x, hint_y, inner.width, 1),
     );
 }
@@ -346,7 +348,7 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
     frame.render_widget(
         Paragraph::new(Line::styled(
             truncate_display(&format!("歌曲：{song_title}"), w),
-            Style::default().fg(theme.accent2).bg(C_PANEL).add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.accent2).bg(c_panel()).add_modifier(Modifier::BOLD),
         )),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
@@ -365,12 +367,12 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
     let search_rect = Rect::new(inner.x, search_y, inner.width, 1);
     let search_hover = app.pointer_in(search_rect);
     let mut search_style = if state.focus == AddFocus::Search {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+        Style::default().fg(c_text()).bg(c_panel_hi()).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(if state.query.is_empty() { C_DIM } else { C_TEXT }).bg(C_PANEL_HI)
+        Style::default().fg(if state.query.is_empty() { c_dim() } else { c_text() }).bg(c_panel_hi())
     };
     if search_hover {
-        search_style = search_style.bg(C_HOVER).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+        search_style = search_style.bg(c_hover()).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
     }
     frame.render_widget(Paragraph::new(Line::styled(pad_right(&search_text, w), search_style)), search_rect);
     app.hit_regions.push(HitRegion { rect: search_rect, action: HitAction::OverlayButton("add_focus_search".into()) });
@@ -379,7 +381,7 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
     frame.render_widget(
         Paragraph::new(Line::styled(
             truncate_display("Tab 切换焦点 · Space/Enter 勾选 · A 新建 · Esc 关闭", w),
-            Style::default().fg(C_DIM).bg(C_PANEL),
+            Style::default().fg(c_dim()).bg(c_panel()),
         )),
         Rect::new(inner.x, hint_y, inner.width, 1),
     );
@@ -418,9 +420,9 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
             let bg = if row_selected {
                 theme.selection
             } else if row_hover {
-                C_HOVER
+                c_hover()
             } else {
-                C_PANEL
+                c_panel()
             };
             let prefix = if row_selected { "▌" } else { " " };
             let check = if checked { "[x]" } else { "[ ]" };
@@ -430,7 +432,7 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
                 mods |= Modifier::UNDERLINED | Modifier::BOLD;
             }
             let style = Style::default()
-                .fg(if row_selected || row_hover { Color::White } else if checked { theme.accent } else { C_TEXT })
+                .fg(if row_selected || row_hover { c_text() } else if checked { theme.accent } else { c_text() })
                 .bg(bg)
                 .add_modifier(mods);
             frame.render_widget(Paragraph::new(Line::styled(pad_right(&text, w), style)), row_rect);
@@ -443,20 +445,20 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
     let new_style = if state.focus == AddFocus::New {
         Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+        Style::default().fg(c_text()).bg(c_panel_hi())
     };
     let ok_style = if state.focus == AddFocus::Confirm {
-        Style::default().fg(C_DARK).bg(C_GOOD).add_modifier(Modifier::BOLD)
+        Style::default().fg(c_bg()).bg(c_good()).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+        Style::default().fg(c_text()).bg(c_panel_hi())
     };
     b.click(" ＋ 新建歌单 ", new_style, app, HitAction::OverlayButton("add_new".into()));
     b.plain("  ", panel_style());
     let ok_enabled = !state.selected.is_empty();
-    let ok_style = if ok_enabled { ok_style } else { Style::default().fg(C_DIM).bg(C_PANEL_HI) };
+    let ok_style = if ok_enabled { ok_style } else { Style::default().fg(c_dim()).bg(c_panel_hi()) };
     b.click(format!(" 确认加入（{}） ", state.selected.len()), ok_style, app, HitAction::OverlayButton("add_confirm".into()));
     b.plain("  ", panel_style());
-    b.click(" 关闭 ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("add_close".into()));
+    b.click(" 关闭 ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("add_close".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 
     let tip_y = inner.y + inner.height - 1;
@@ -468,7 +470,7 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
         format!("已选 {} 个歌单 · Shift+Tab 回到搜索 · 点击歌单行可直接勾选", state.selected.len())
     };
     frame.render_widget(
-        Paragraph::new(Line::styled(truncate_display(&tip, w), Style::default().fg(C_DIM).bg(C_PANEL))),
+        Paragraph::new(Line::styled(truncate_display(&tip, w), Style::default().fg(c_dim()).bg(c_panel()))),
         Rect::new(inner.x, tip_y, inner.width, 1),
     );
 }
@@ -495,9 +497,9 @@ fn render_playlist_editor(frame: &mut Frame, app: &mut App, area: Rect, state: P
     for (i, (label, text, placeholder)) in fields.iter().enumerate() {
         let focused = state.focus == i;
         let label_style = if focused {
-            Style::default().fg(theme.accent).bg(C_PANEL).add_modifier(Modifier::BOLD)
+            Style::default().fg(theme.accent).bg(c_panel()).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(C_MUTED).bg(C_PANEL)
+            Style::default().fg(c_muted()).bg(c_panel())
         };
         frame.render_widget(
             Paragraph::new(Line::styled(format!(" {label}  ·  {placeholder}"), label_style)),
@@ -518,12 +520,12 @@ fn render_playlist_editor(frame: &mut Frame, app: &mut App, area: Rect, state: P
         let field_rect = Rect::new(inner.x, y, inner.width, 1);
         let field_hover = !focused && app.pointer_in(field_rect);
         let mut field_style = if focused {
-            Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+            Style::default().fg(c_text()).bg(c_panel_hi()).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+            Style::default().fg(c_text()).bg(c_panel_hi())
         };
         if field_hover {
-            field_style = field_style.bg(C_HOVER).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+            field_style = field_style.bg(c_hover()).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
         }
         frame.render_widget(Paragraph::new(Line::styled(pad_right(&shown, w), field_style)), field_rect);
         app.hit_regions.push(HitRegion { rect: field_rect, action: HitAction::OverlayRow(i) });
@@ -535,7 +537,7 @@ fn render_playlist_editor(frame: &mut Frame, app: &mut App, area: Rect, state: P
         frame.render_widget(
             Paragraph::new(Line::styled(
                 truncate_display(&format!("⚠ {err}"), w),
-                Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD),
+                Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD),
             )),
             Rect::new(inner.x, error_y, inner.width, 1),
         );
@@ -543,7 +545,7 @@ fn render_playlist_editor(frame: &mut Frame, app: &mut App, area: Rect, state: P
         frame.render_widget(
             Paragraph::new(Line::styled(
                 truncate_display("Tab / ↑/↓ 切换字段 · Enter 保存 · Esc 取消 · 点击输入框定位", w),
-                Style::default().fg(C_DIM).bg(C_PANEL),
+                Style::default().fg(c_dim()).bg(c_panel()),
             )),
             Rect::new(inner.x, error_y, inner.width, 1),
         );
@@ -553,15 +555,15 @@ fn render_playlist_editor(frame: &mut Frame, app: &mut App, area: Rect, state: P
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
     b.click(" 保存 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("editor_save".into()));
     b.plain("  ", panel_style());
-    b.click(" 取消 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("editor_cancel".into()));
-    b.plain("  标签用逗号分隔，保存后立即写入 SQLite（失败自动回滚）", Style::default().fg(C_DIM).bg(C_PANEL));
+    b.click(" 取消 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("editor_cancel".into()));
+    b.plain("  标签用逗号分隔，保存后立即写入 SQLite（失败自动回滚）", Style::default().fg(c_dim()).bg(c_panel()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 
     let tip_y = inner.y + inner.height - 1;
     frame.render_widget(
         Paragraph::new(Line::styled(
             truncate_display("Esc 取消并关闭 · 名称不能为空 · 标签可留空 · 完成后可在「我的歌单」中置顶 / 编辑 / 删除", w),
-            Style::default().fg(C_DIM).bg(C_PANEL),
+            Style::default().fg(c_dim()).bg(c_panel()),
         )),
         Rect::new(inner.x, tip_y, inner.width, 1),
     );
@@ -600,9 +602,9 @@ fn render_login(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState) {
                 let y = top + i as u16;
                 let selected = st.focus == i;
                 let hovered = app.pointer_in(Rect::new(inner.x, y, inner.width, 1));
-                let bg = if selected { theme.selection } else if hovered { C_HOVER } else { C_PANEL };
-                let title_style = Style::default().fg(if selected || hovered { Color::White } else { C_TEXT }).bg(bg).add_modifier(Modifier::BOLD);
-                let sub_style = Style::default().fg(if selected { C_TEXT } else { C_MUTED }).bg(bg);
+                let bg = if selected { theme.selection } else if hovered { c_hover() } else { c_panel() };
+                let title_style = Style::default().fg(c_text()).bg(bg).add_modifier(Modifier::BOLD);
+                let sub_style = Style::default().fg(if selected { c_text() } else { c_muted() }).bg(bg);
                 let marker = if selected { "▌ " } else { "  " };
                 let t = truncate_display(&format!("{marker}{title}"), w);
                 let sline = truncate_display(&format!("    {sub}"), w);
@@ -615,18 +617,18 @@ fn render_login(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState) {
             }
             let msg_y = inner.y + inner.height.saturating_sub(3);
             if let Some(err) = &st.error {
-                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, msg_y, inner.width, 1));
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD))), Rect::new(inner.x, msg_y, inner.width, 1));
             } else {
                 let note = if real {
                     "真实扫码登录：会话保存到 kugou_session.json（0600），登录成功后自动领取每日 VIP，并用于线上搜索/播放"
                 } else {
                     "说明：登录为离线 Mock 演示，不访问真实酷狗账号；真实酷狗会话请使用 kugou_session.json"
                 };
-                frame.render_widget(Paragraph::new(Line::styled(truncate_display(note, w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, msg_y, inner.width, 1));
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(note, w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, msg_y, inner.width, 1));
             }
             let mut b = LineBuild::new(inner.x, inner.y + inner.height - 2, inner.width);
-            b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
-            b.plain("   ↑/↓ 或 J/K 选择 · Enter 确认 · Tab 在弹层间切换焦点", Style::default().fg(C_DIM).bg(C_PANEL));
+            b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_close".into()));
+            b.plain("   ↑/↓ 或 J/K 选择 · Enter 确认 · Tab 在弹层间切换焦点", Style::default().fg(c_dim()).bg(c_panel()));
             frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 1));
         }
         LoginStage::Qr => {
@@ -646,26 +648,26 @@ fn render_login(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState) {
             let mut y = inner.y;
             for (i, row) in qr_rows.iter().take(max_rows).enumerate() {
                 let lead = inner.width.saturating_sub(sw(row) as u16) / 2;
-                let line = Line::styled(format!("{}{}", " ".repeat(lead as usize), row), Style::default().fg(C_TEXT).bg(C_BG));
+                let line = Line::styled(format!("{}{}", " ".repeat(lead as usize), row), Style::default().fg(c_text()).bg(c_bg()));
                 frame.render_widget(Paragraph::new(line).style(base_style()), Rect::new(inner.x, y + i as u16, inner.width, 1));
             }
             y += qr_rows.len().min(max_rows) as u16;
             let info = st.info.clone().unwrap_or_else(|| "Enter 模拟扫码并确认 · R 刷新 · Esc 关闭".into());
-            frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info, w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info, w), Style::default().fg(c_muted()).bg(c_panel()))), Rect::new(inner.x, y, inner.width, 1));
             if let Some(err) = &st.error {
-                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y + 1, inner.width, 1));
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y + 1, inner.width, 1));
             } else {
-                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("URL: {}", st.qr_url), w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, y + 1, inner.width, 1));
+                frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("URL: {}", st.qr_url), w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, y + 1, inner.width, 1));
             }
             let btn_y = inner.y + inner.height - 2;
             let mut b = LineBuild::new(inner.x, btn_y, inner.width);
             b.click(" Enter 模拟扫码确认 ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_qr_confirm".into()));
             b.plain("  ", panel_style());
-            b.click(" R 刷新 ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_qr_regen".into()));
+            b.click(" R 刷新 ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_qr_regen".into()));
             b.plain("  ", panel_style());
-            b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+            b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_close".into()));
             frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
-            frame.render_widget(Paragraph::new(Line::styled(truncate_display("演示二维码不可扫描；Enter 直接模拟手机端已确认。真实酷狗扫码登录需使用 --provider kugou。", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display("演示二维码不可扫描；Enter 直接模拟手机端已确认。真实酷狗扫码登录需使用 --provider kugou。", w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
         }
         LoginStage::Sms => render_login_sms(frame, app, area, st, theme),
         LoginStage::Email => render_login_email(frame, app, area, st, theme),
@@ -739,20 +741,20 @@ fn render_real_qr_panel(frame: &mut Frame, app: &mut App, area: Rect, st: &Login
         }
         draw_qr_rows(frame, inner.x, y_qr, inner.width, rows, matrix, w_px);
         let info = st.info.clone().unwrap_or_else(|| "打开酷狗 App 扫一扫并确认登录".into());
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info, w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y_info, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&info, w), Style::default().fg(c_muted()).bg(c_panel()))), Rect::new(inner.x, y_info, inner.width, 1));
         let mut b = LineBuild::new(inner.x, y_buttons, inner.width);
         b.click(" Enter 立即检查 ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_qr_confirm".into()));
         b.plain("  ", panel_style());
-        b.click(" R 刷新二维码 ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_qr_regen".into()));
+        b.click(" R 刷新二维码 ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_qr_regen".into()));
         b.plain("  ", panel_style());
-        b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
-        b.plain("   每 2 秒自动检查扫码状态 · 扫码后在手机上确认", Style::default().fg(C_DIM).bg(C_PANEL));
+        b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_close".into()));
+        b.plain("   每 2 秒自动检查扫码状态 · 扫码后在手机上确认", Style::default().fg(c_dim()).bg(c_panel()));
         frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, y_buttons, inner.width, 1));
         if let Some(err) = &st.error {
-            frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y_hint, inner.width, 1));
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y_hint, inner.width, 1));
         } else {
             let hint = "扫码后在手机上确认；登录成功会自动保存会话（kugou_session.json，0600）并领取每日 VIP";
-            frame.render_widget(Paragraph::new(Line::styled(truncate_display(hint, w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, y_hint, inner.width, 1));
+            frame.render_widget(Paragraph::new(Line::styled(truncate_display(hint, w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, y_hint, inner.width, 1));
         }
         return;
     }
@@ -815,14 +817,14 @@ fn render_real_qr_panel(frame: &mut Frame, app: &mut App, area: Rect, st: &Login
     // Not enough room for the full QR: explain instead of drawing a broken code.
     let inner = modal(frame, area, panel_w, 9, title, &theme);
     frame.render_widget(
-        Paragraph::new(Line::styled("终端高度不足，无法完整显示二维码；请最大化终端后按 R 刷新", Style::default().fg(C_WARN).bg(C_PANEL).add_modifier(Modifier::BOLD))),
+        Paragraph::new(Line::styled("终端高度不足，无法完整显示二维码；请最大化终端后按 R 刷新", Style::default().fg(c_warn()).bg(c_panel()).add_modifier(Modifier::BOLD))),
         Rect::new(inner.x, inner.y + 2, inner.width, 1),
     );
     let btn_y = inner.y + inner.height - 2;
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
-    b.click(" R 刷新 ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_qr_regen".into()));
+    b.click(" R 刷新 ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_qr_regen".into()));
     b.plain("  ", panel_style());
-    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+    b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_close".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
@@ -844,21 +846,21 @@ fn render_login_sms(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState
     let w = inner.width as usize;
     let y = inner.y;
     if let Some(info) = &st.info {
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display(info, w), Style::default().fg(C_GOOD).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(info, w), Style::default().fg(c_good()).bg(c_panel()))), Rect::new(inner.x, y, inner.width, 1));
     } else {
-        frame.render_widget(Paragraph::new(Line::styled("演示登录：验证码固定为 123456", Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled("演示登录：验证码固定为 123456", Style::default().fg(c_muted()).bg(c_panel()))), Rect::new(inner.x, y, inner.width, 1));
     }
     let render_field = |frame: &mut Frame, app: &mut App, row: u16, idx: usize, label: &str, text: &str, cursor: usize, mask: bool, placeholder: &str| {
         let focused = st.focus == idx;
         let rect = Rect::new(inner.x, y + row, inner.width, 1);
         let hovered = app.pointer_in(rect);
         let mut style = if focused {
-            Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+            Style::default().fg(c_text()).bg(c_panel_hi()).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+            Style::default().fg(c_text()).bg(c_panel_hi())
         };
         if hovered && !focused {
-            style = style.bg(C_HOVER).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+            style = style.bg(c_hover()).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
         }
         let body = if text.is_empty() && !focused { placeholder.to_string() } else { input_line_text(text, cursor, focused, mask) };
         let line = format!(" {label}：{body}");
@@ -874,7 +876,7 @@ fn render_login_sms(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState
         let style = if focus {
             if hot { Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD) }
         } else {
-            Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+            Style::default().fg(c_text()).bg(c_panel_hi())
         };
         let mut b = LineBuild::new(inner.x, yb, inner.width);
         b.click(label, style, app, HitAction::OverlayButton(id.into()));
@@ -882,12 +884,12 @@ fn render_login_sms(frame: &mut Frame, app: &mut App, area: Rect, st: LoginState
         yb += 1;
     }
     if let Some(err) = &st.error {
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, yb, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD))), Rect::new(inner.x, yb, inner.width, 1));
     }
     let btn_y = inner.y + inner.height - 2;
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
-    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
-    b.plain("   Tab / ↑↓ 切换字段与按钮 · Enter 下一项/触发 · Ctrl+U 清空字段", Style::default().fg(C_DIM).bg(C_PANEL));
+    b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_close".into()));
+    b.plain("   Tab / ↑↓ 切换字段与按钮 · Enter 下一项/触发 · Ctrl+U 清空字段", Style::default().fg(c_dim()).bg(c_panel()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
@@ -899,9 +901,9 @@ fn render_login_email(frame: &mut Frame, app: &mut App, area: Rect, st: LoginSta
     let w = inner.width as usize;
     let y = inner.y;
     if let Some(info) = &st.info {
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display(info, w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(info, w), Style::default().fg(c_muted()).bg(c_panel()))), Rect::new(inner.x, y, inner.width, 1));
     } else {
-        frame.render_widget(Paragraph::new(Line::styled("演示登录：任意合法邮箱 + 至少 4 位密码", Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, y, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled("演示登录：任意合法邮箱 + 至少 4 位密码", Style::default().fg(c_muted()).bg(c_panel()))), Rect::new(inner.x, y, inner.width, 1));
     }
     let fields: [(usize, &str, &str, bool, &str); 2] = [
         (0, "邮箱", st.email.as_str(), false, "name@example.com"),
@@ -912,9 +914,9 @@ fn render_login_email(frame: &mut Frame, app: &mut App, area: Rect, st: LoginSta
         let focused = st.focus == idx;
         let rect = Rect::new(inner.x, y + row, inner.width, 1);
         let hovered = app.pointer_in(rect);
-        let mut style = if focused { Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD) } else { Style::default().fg(C_TEXT).bg(C_PANEL_HI) };
+        let mut style = if focused { Style::default().fg(c_text()).bg(c_panel_hi()).add_modifier(Modifier::BOLD) } else { Style::default().fg(c_text()).bg(c_panel_hi()) };
         if hovered && !focused {
-            style = style.bg(C_HOVER).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+            style = style.bg(c_hover()).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
         }
         let body = if text.is_empty() && !focused { placeholder.to_string() } else { input_line_text(text, st.cursor, focused, mask) };
         frame.render_widget(Paragraph::new(Line::styled(pad_right(&format!(" {label}：{body}"), w), style)), rect);
@@ -923,17 +925,17 @@ fn render_login_email(frame: &mut Frame, app: &mut App, area: Rect, st: LoginSta
     }
     row += 1;
     let focus_btn = st.focus == 2;
-    let style = if focus_btn { Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(C_TEXT).bg(C_PANEL_HI) };
+    let style = if focus_btn { Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(c_text()).bg(c_panel_hi()) };
     let mut b = LineBuild::new(inner.x, y + row, inner.width);
     b.click(" 登录 ", style, app, HitAction::OverlayButton("login_submit_email".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, y + row, inner.width, 1));
     if let Some(err) = &st.error {
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y + row + 1, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD))), Rect::new(inner.x, y + row + 1, inner.width, 1));
     }
     let btn_y = inner.y + inner.height - 2;
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
-    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
-    b.plain("   Tab / ↑↓ 切换字段与按钮 · Enter 下一项/登录 · Ctrl+U 清空字段", Style::default().fg(C_DIM).bg(C_PANEL));
+    b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_close".into()));
+    b.plain("   Tab / ↑↓ 切换字段与按钮 · Enter 下一项/登录 · Ctrl+U 清空字段", Style::default().fg(c_dim()).bg(c_panel()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
@@ -945,26 +947,26 @@ fn render_login_profile(frame: &mut Frame, app: &mut App, area: Rect, _st: Login
     let w = inner.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(u) = &app.auth.user {
-        lines.push(Line::styled(format!("昵称：{}", u.nickname), Style::default().fg(C_TEXT).bg(C_PANEL).add_modifier(Modifier::BOLD)));
-        lines.push(Line::styled(format!("账号 ID：{}", u.id), Style::default().fg(C_MUTED).bg(C_PANEL)));
-        lines.push(Line::styled(format!("登录方式：{} · 会话提供方：{}", u.login_kind, if app.auth.provider.is_empty() { "mock" } else { &app.auth.provider }), Style::default().fg(C_MUTED).bg(C_PANEL)));
-        lines.push(Line::styled(format!("会员状态：{} · {}", if u.vip.is_vip { "VIP" } else { "普通用户" }, u.vip.label), Style::default().fg(theme.accent2).bg(C_PANEL)));
+        lines.push(Line::styled(format!("昵称：{}", u.nickname), Style::default().fg(c_text()).bg(c_panel()).add_modifier(Modifier::BOLD)));
+        lines.push(Line::styled(format!("账号 ID：{}", u.id), Style::default().fg(c_muted()).bg(c_panel())));
+        lines.push(Line::styled(format!("登录方式：{} · 会话提供方：{}", u.login_kind, if app.auth.provider.is_empty() { "mock" } else { &app.auth.provider }), Style::default().fg(c_muted()).bg(c_panel())));
+        lines.push(Line::styled(format!("会员状态：{} · {}", if u.vip.is_vip { "VIP" } else { "普通用户" }, u.vip.label), Style::default().fg(theme.accent2).bg(c_panel())));
         lines.push(Line::raw(""));
-        lines.push(Line::styled(format!("关注歌手：{} 位 · 我的评论：{} 条", app.social.following.len(), app.social.user_comments.len()), Style::default().fg(C_MUTED).bg(C_PANEL)));
-        lines.push(Line::styled(format!("每日 VIP：{} · 自动领取：{}", app.vip_status_line(), if app.vip_persisted.auto_enabled { "开" } else { "关" }), Style::default().fg(C_MUTED).bg(C_PANEL)));
+        lines.push(Line::styled(format!("关注歌手：{} 位 · 我的评论：{} 条", app.social.following.len(), app.social.user_comments.len()), Style::default().fg(c_muted()).bg(c_panel())));
+        lines.push(Line::styled(format!("每日 VIP：{} · 自动领取：{}", app.vip_status_line(), if app.vip_persisted.auto_enabled { "开" } else { "关" }), Style::default().fg(c_muted()).bg(c_panel())));
         lines.push(Line::raw(""));
-        lines.push(Line::styled(truncate_display(&format!("Token：{}…", app.auth.token.chars().take(14).collect::<String>()), w), Style::default().fg(C_DIM).bg(C_PANEL)));
+        lines.push(Line::styled(truncate_display(&format!("Token：{}…", app.auth.token.chars().take(14).collect::<String>()), w), Style::default().fg(c_dim()).bg(c_panel())));
     } else {
-        lines.push(Line::styled("未登录", Style::default().fg(C_MUTED).bg(C_PANEL).add_modifier(Modifier::BOLD)));
+        lines.push(Line::styled("未登录", Style::default().fg(c_muted()).bg(c_panel()).add_modifier(Modifier::BOLD)));
     }
     frame.render_widget(Paragraph::new(lines).style(panel_style()), Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(4)));
     let btn_y = inner.y + inner.height - 2;
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
-    b.click(" 退出登录 (Enter) ", Style::default().fg(C_DARK).bg(C_ERROR).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_logout".into()));
+    b.click(" 退出登录 (Enter) ", Style::default().fg(c_bg()).bg(c_error()).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("login_logout".into()));
     b.plain("  ", panel_style());
-    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("login_close".into()));
+    b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("login_close".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
-    frame.render_widget(Paragraph::new(Line::styled(truncate_display("登录为离线 Mock 演示；真实酷狗账号仍通过 kugou_session.json 提供每日 VIP 会话。", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
+    frame.render_widget(Paragraph::new(Line::styled(truncate_display("登录为离线 Mock 演示；真实酷狗账号仍通过 kugou_session.json 提供每日 VIP 会话。", w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1));
 }
 
 // ---------------------------------------------------------------------------
@@ -980,26 +982,26 @@ fn render_comment_editor(frame: &mut Frame, app: &mut App, area: Rect, st: Comme
     let w = inner.width as usize;
     let theme = app.theme;
     let author = app.auth.user.as_ref().map(|u| u.nickname.clone()).unwrap_or_else(|| "我".into());
-    frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("以「{author}」的身份发表 · 评论保存在本地社区数据并参与云同步"), w), Style::default().fg(C_MUTED).bg(C_PANEL))), Rect::new(inner.x, inner.y, inner.width, 1));
+    frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("以「{author}」的身份发表 · 评论保存在本地社区数据并参与云同步"), w), Style::default().fg(c_muted()).bg(c_panel()))), Rect::new(inner.x, inner.y, inner.width, 1));
     let field_rect = Rect::new(inner.x, inner.y + 2, inner.width, 1);
     let hovered = app.pointer_in(field_rect);
     let style = if hovered {
-        Style::default().fg(C_TEXT).bg(C_HOVER).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        Style::default().fg(c_text()).bg(c_hover()).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     } else {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+        Style::default().fg(c_text()).bg(c_panel_hi()).add_modifier(Modifier::BOLD)
     };
     let shown = if st.text.is_empty() { "▏".to_string() } else { input_line_text(&st.text, st.cursor, true, false) };
     frame.render_widget(Paragraph::new(Line::styled(pad_right(&format!(" {shown}"), w), style)), field_rect);
     if let Some(err) = &st.error {
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD))), Rect::new(inner.x, inner.y + 4, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display(&format!("⚠ {err}"), w), Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD))), Rect::new(inner.x, inner.y + 4, inner.width, 1));
     } else {
-        frame.render_widget(Paragraph::new(Line::styled(truncate_display("输入评论内容 · Ctrl+U 清空 · Enter 发表 · Esc 取消", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + 4, inner.width, 1));
+        frame.render_widget(Paragraph::new(Line::styled(truncate_display("输入评论内容 · Ctrl+U 清空 · Enter 发表 · Esc 取消", w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, inner.y + 4, inner.width, 1));
     }
     let btn_y = inner.y + inner.height - 2;
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
     b.click(" 发表 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("comment_submit".into()));
     b.plain("  ", panel_style());
-    b.click(" 取消 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("comment_cancel".into()));
+    b.click(" 取消 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("comment_cancel".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
@@ -1012,7 +1014,7 @@ fn render_setting_input(frame: &mut Frame, app: &mut App, area: Rect, st: Settin
     let theme = app.theme;
     for (i, part) in wrap_display(&st.hint, w).into_iter().take(2).enumerate() {
         frame.render_widget(
-            Paragraph::new(Line::styled(part, Style::default().fg(C_MUTED).bg(C_PANEL))),
+            Paragraph::new(Line::styled(part, Style::default().fg(c_muted()).bg(c_panel()))),
             Rect::new(inner.x, inner.y + i as u16, inner.width, 1),
         );
     }
@@ -1020,9 +1022,9 @@ fn render_setting_input(frame: &mut Frame, app: &mut App, area: Rect, st: Settin
     let field_rect = Rect::new(inner.x, field_y, inner.width, 1);
     let hovered = app.pointer_in(field_rect);
     let style = if hovered {
-        Style::default().fg(C_TEXT).bg(C_HOVER).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        Style::default().fg(c_text()).bg(c_hover()).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     } else {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI).add_modifier(Modifier::BOLD)
+        Style::default().fg(c_text()).bg(c_panel_hi()).add_modifier(Modifier::BOLD)
     };
     let shown = if st.secret {
         let masked = "•".repeat(st.value.chars().count());
@@ -1036,7 +1038,7 @@ fn render_setting_input(frame: &mut Frame, app: &mut App, area: Rect, st: Settin
     frame.render_widget(
         Paragraph::new(Line::styled(
             truncate_display("输入配置值 · Ctrl+U 清空 · Enter 保存并应用 · Esc 取消", w),
-            Style::default().fg(C_DIM).bg(C_PANEL),
+            Style::default().fg(c_dim()).bg(c_panel()),
         )),
         Rect::new(inner.x, field_y + 2, inner.width, 1),
     );
@@ -1044,7 +1046,7 @@ fn render_setting_input(frame: &mut Frame, app: &mut App, area: Rect, st: Settin
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
     b.click(" 保存并应用 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("setting_input_submit".into()));
     b.plain("  ", panel_style());
-    b.click(" 取消 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("setting_input_cancel".into()));
+    b.click(" 取消 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("setting_input_cancel".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
@@ -1058,16 +1060,16 @@ fn render_share(frame: &mut Frame, app: &mut App, area: Rect, st: ShareState) {
     let mut lines: Vec<Line<'static>> = Vec::new();
     for raw in st.text.lines() {
         for part in wrap_centered_public(raw, w) {
-            lines.push(Line::styled(part, Style::default().fg(C_TEXT).bg(C_PANEL)));
+            lines.push(Line::styled(part, Style::default().fg(c_text()).bg(c_panel())));
         }
     }
     frame.render_widget(Paragraph::new(lines).style(panel_style()), Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(5)));
-    frame.render_widget(Paragraph::new(Line::styled(truncate_display("Enter 通过 OSC52 复制到终端剪贴板（需要终端支持）；也可手动选中上方文案复制", w), Style::default().fg(C_DIM).bg(C_PANEL))), Rect::new(inner.x, inner.y + inner.height - 4, inner.width, 1));
+    frame.render_widget(Paragraph::new(Line::styled(truncate_display("Enter 通过 OSC52 复制到终端剪贴板（需要终端支持）；也可手动选中上方文案复制", w), Style::default().fg(c_dim()).bg(c_panel()))), Rect::new(inner.x, inner.y + inner.height - 4, inner.width, 1));
     let btn_y = inner.y + inner.height - 3;
     let mut b = LineBuild::new(inner.x, btn_y, inner.width);
     b.click(" 复制到剪贴板 (Enter) ", Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD), app, HitAction::OverlayButton("share_copy".into()));
     b.plain("  ", panel_style());
-    b.click(" 关闭 (Esc) ", Style::default().fg(C_TEXT).bg(C_PANEL_HI), app, HitAction::OverlayButton("share_close".into()));
+    b.click(" 关闭 (Esc) ", Style::default().fg(c_text()).bg(c_panel_hi()), app, HitAction::OverlayButton("share_close".into()));
     frame.render_widget(Paragraph::new(b.line()).style(panel_style()), Rect::new(inner.x, btn_y, inner.width, 1));
 }
 
@@ -1110,10 +1112,11 @@ pub fn render_toast(frame: &mut Frame, app: &mut App, area: Rect) {
     let y = area.y + 1;
     let rect = Rect::new(x, y, w, h);
     frame.render_widget(Clear, rect);
+    let t = crate::theme::active_theme();
     let (bg, fg) = if toast.error {
-        (Color::Rgb(127, 29, 29), Color::Rgb(254, 226, 226))
+        (t.error_container, t.text)
     } else {
-        (Color::Rgb(30, 58, 95), Color::Rgb(224, 242, 254))
+        (t.selection, t.text)
     };
     let rendered: Vec<Line<'static>> = lines
         .into_iter()

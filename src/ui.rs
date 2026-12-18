@@ -35,17 +35,36 @@ pub fn rgb(c: (u8, u8, u8)) -> Color {
     Color::Rgb(c.0, c.1, c.2)
 }
 
+/// Dynamic palette accessors: these read the active theme set at the start of
+/// `render`, so every component follows the MD3-style dynamic colour scheme.
+pub fn c_bg() -> Color { crate::theme::active_theme().bg }
+pub fn c_panel() -> Color { crate::theme::active_theme().panel }
+pub fn c_panel_hi() -> Color { crate::theme::active_theme().panel_hi }
+pub fn c_border() -> Color { crate::theme::active_theme().border }
+pub fn c_text() -> Color { crate::theme::active_theme().text }
+pub fn c_muted() -> Color { crate::theme::active_theme().muted }
+pub fn c_dim() -> Color { crate::theme::active_theme().dim }
+pub fn c_accent() -> Color { crate::theme::active_theme().accent }
+pub fn c_accent2() -> Color { crate::theme::active_theme().accent2 }
+pub fn c_good() -> Color { crate::theme::active_theme().good }
+pub fn c_warn() -> Color { crate::theme::active_theme().warn }
+pub fn c_error() -> Color { crate::theme::active_theme().error }
+pub fn c_pink() -> Color { crate::theme::active_theme().pink }
+pub fn c_hover() -> Color { crate::theme::active_theme().hover }
+pub fn c_sel() -> Color { crate::theme::active_theme().sel }
+
 pub fn base_style() -> Style {
-    Style::default().fg(C_TEXT).bg(C_BG)
+    Style::default().fg(c_text()).bg(c_bg())
 }
 
 pub fn panel_style() -> Style {
-    Style::default().fg(C_TEXT).bg(C_PANEL)
+    Style::default().fg(c_text()).bg(c_panel())
 }
 
 pub fn accent_style() -> Style {
-    Style::default().fg(C_ACCENT).add_modifier(Modifier::BOLD)
+    Style::default().fg(c_accent()).add_modifier(Modifier::BOLD)
 }
+// ---- dynamic palette accessors end ----
 
 /// Visual treatment for clickable text / tabs / buttons under the mouse.
 pub fn hoverize(style: Style) -> Style {
@@ -220,6 +239,7 @@ impl LineBuild {
 // ---------------------------------------------------------------------------
 
 pub fn render(frame: &mut Frame, app: &mut App) {
+    crate::theme::set_active_theme(app.theme);
     let area = frame.area();
     app.last_area = area;
     app.hit_regions.clear();
@@ -269,13 +289,13 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 fn render_too_small(frame: &mut Frame, area: Rect) {
     frame.render_widget(Block::default().style(base_style()), area);
     let lines = vec![
-        Line::styled("终端尺寸过小", Style::default().fg(C_ERROR).add_modifier(Modifier::BOLD)),
+        Line::styled("终端尺寸过小", Style::default().fg(c_error()).add_modifier(Modifier::BOLD)),
         Line::raw(""),
         Line::styled(
             format!("当前：{} × {}    最低要求：{} × {}", area.width, area.height, MIN_WIDTH, MIN_HEIGHT),
-            Style::default().fg(C_TEXT),
+            Style::default().fg(c_text()),
         ),
-        Line::styled("请放大终端窗口后继续（不会丢失播放状态）。", Style::default().fg(C_MUTED)),
+        Line::styled("请放大终端窗口后继续（不会丢失播放状态）。", Style::default().fg(c_muted())),
     ];
     let w = area.width.saturating_sub(2).min(60);
     let h = lines.len() as u16;
@@ -330,26 +350,26 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
     let y = area.y;
     let mut b = LineBuild::new(area.x + 1, y, area.width.saturating_sub(1));
-    let dim = Style::default().fg(C_DIM).bg(C_PANEL);
-    let norm = Style::default().fg(C_TEXT).bg(C_PANEL);
-    let panel = Style::default().bg(C_PANEL);
+    let dim = Style::default().fg(c_dim()).bg(c_panel());
+    let norm = Style::default().fg(c_text()).bg(c_panel());
+    let panel = Style::default().bg(c_panel());
 
-    b.click(" ☰ ", Style::default().fg(theme.accent).bg(C_PANEL), app, HitAction::SidebarToggle);
-    let back_style = if app.back.is_empty() { dim } else { Style::default().fg(C_TEXT).bg(C_PANEL) };
+    b.click(" ☰ ", Style::default().fg(theme.accent).bg(c_panel()), app, HitAction::SidebarToggle);
+    let back_style = if app.back.is_empty() { dim } else { Style::default().fg(c_text()).bg(c_panel()) };
     b.click("◀", back_style, app, HitAction::TopBack);
     b.space(1, norm);
-    let fwd_style = if app.forward.is_empty() { dim } else { Style::default().fg(C_TEXT).bg(C_PANEL) };
+    let fwd_style = if app.forward.is_empty() { dim } else { Style::default().fg(c_text()).bg(c_panel()) };
     b.click("▶", fwd_style, app, HitAction::TopForward);
     b.space(1, norm);
-    b.plain("│", Style::default().fg(C_BORDER).bg(C_PANEL));
+    b.plain("│", Style::default().fg(c_border()).bg(c_panel()));
     b.space(1, norm);
 
     // Page-tab switcher: ‹ previous / next page tab › (same order as digits 1..9)
-    let arrow_style = Style::default().fg(C_MUTED).bg(C_PANEL);
+    let arrow_style = Style::default().fg(c_muted()).bg(c_panel());
     b.click("‹", arrow_style, app, HitAction::PageTabPrev);
     b.space(1, norm);
     let crumb = app.route_title();
-    b.plain(truncate_display(&crumb, 24), Style::default().fg(theme.accent2).bg(C_PANEL).add_modifier(Modifier::BOLD));
+    b.plain(truncate_display(&crumb, 24), Style::default().fg(theme.accent2).bg(c_panel()).add_modifier(Modifier::BOLD));
     b.space(1, norm);
     b.click("›", arrow_style, app, HitAction::PageTabNext);
 
@@ -368,12 +388,12 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
             b.click_width(
                 "⌕ 搜索歌曲/歌词… (/)",
                 search_w as u16,
-                Style::default().fg(C_MUTED).bg(C_PANEL_HI),
+                Style::default().fg(c_muted()).bg(c_panel_hi()),
                 app,
                 HitAction::TopSearch,
             );
             b.space(2, norm);
-            let st = Style::default().fg(C_MUTED).bg(C_PANEL);
+            let st = Style::default().fg(c_muted()).bg(c_panel());
             b.plain(pad_right(&status, status_w), st);
         } else {
             b.space(2, panel);
@@ -384,7 +404,7 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         let end = area.x + area.width - 1;
         if (b.x as usize + cw + 1) < end as usize {
             b.pad_to((end as usize - cw) as u16, norm);
-            b.plain(compact, Style::default().fg(C_MUTED).bg(C_PANEL));
+            b.plain(compact, Style::default().fg(c_muted()).bg(c_panel()));
         }
     }
     let line = b.line();
@@ -428,7 +448,7 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
 
     let inner = if full {
         let block = Block::bordered()
-            .border_style(Style::default().fg(C_BORDER).bg(C_PANEL))
+            .border_style(Style::default().fg(c_border()).bg(c_panel()))
             .style(panel_style());
         let r = block.inner(area);
         frame.render_widget(block, area);
@@ -436,7 +456,7 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
     } else {
         // rail: leave the right-most column as a separator line
         let buf = frame.buffer_mut();
-        let border_style = Style::default().fg(C_BORDER).bg(C_PANEL);
+        let border_style = Style::default().fg(c_border()).bg(c_panel());
         for y in area.y..area.y + area.height {
             buf.set_string(area.x + area.width.saturating_sub(1), y, "│", border_style);
         }
@@ -464,7 +484,7 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
         if entry.header {
             let text = pad_right(&truncate_display(&entry.label, inner.width as usize), inner.width as usize);
             frame.render_widget(
-                Paragraph::new(Line::styled(text, Style::default().fg(C_DIM).bg(C_PANEL).add_modifier(Modifier::ITALIC))),
+                Paragraph::new(Line::styled(text, Style::default().fg(c_dim()).bg(c_panel()).add_modifier(Modifier::ITALIC))),
                 area_y,
             );
             continue;
@@ -474,18 +494,18 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
         let current = sidebar_is_current(app, &entry.kind);
         let hovered = app.pointer_in(area_y);
         let theme = app.theme;
-        let mut style = Style::default().fg(C_TEXT).bg(if hovered { C_HOVER } else { C_PANEL });
+        let mut style = Style::default().fg(c_text()).bg(if hovered { c_hover() } else { c_panel() });
         if current {
             style = style.fg(theme.accent).add_modifier(Modifier::BOLD);
         }
         if selected && app.focus == FocusPane::Sidebar {
-            style = style.bg(theme.selection).fg(Color::White).add_modifier(Modifier::BOLD);
+            style = style.bg(theme.selection).fg(c_text()).add_modifier(Modifier::BOLD);
         } else if selected {
             style = style.add_modifier(Modifier::BOLD);
         }
         if hovered {
             if !(selected && app.focus == FocusPane::Sidebar) {
-                style = style.bg(C_HOVER).fg(if current { theme.accent } else { Color::White });
+                style = style.bg(c_hover()).fg(if current { theme.accent } else { c_text() });
             }
             style = style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
         }
@@ -499,7 +519,7 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect, full: bool) {
             let text = format!("{marker}{}", entry.icon);
             Line::styled(pad_right(&text, inner.width as usize), style)
         };
-        frame.render_widget(Paragraph::new(line).style(Style::default().bg(C_PANEL)), area_y);
+        frame.render_widget(Paragraph::new(line).style(Style::default().bg(c_panel())), area_y);
         app.hit_regions.push(HitRegion {
             rect: Rect::new(inner.x, y, inner.width, 1),
             action: HitAction::SidebarEntry(ord),
@@ -526,9 +546,9 @@ pub fn render_progress_row(frame: &mut Frame, app: &mut App, rect: Rect, panel: 
     if rect.width < 16 || rect.height == 0 {
         return;
     }
-    let bg = if panel { C_PANEL } else { C_BG };
-    let normal = Style::default().fg(C_TEXT).bg(bg);
-    let dim = Style::default().fg(C_DIM).bg(bg);
+    let bg = if panel { c_panel() } else { c_bg() };
+    let normal = Style::default().fg(c_text()).bg(bg);
+    let dim = Style::default().fg(c_dim()).bg(bg);
     let has_track = app.player.current.is_some();
     let duration = app.player.duration_ms;
     let pos = app.player.position_ms.min(if duration > 0 { duration } else { pos_placeholder(app) });
@@ -536,7 +556,7 @@ pub fn render_progress_row(frame: &mut Frame, app: &mut App, rect: Rect, panel: 
     let theme = app.theme;
     let left_label = if has_track { fmt_ms(pos) } else { "--:--".into() };
     let right_label = if has_track && duration > 0 { fmt_ms(duration) } else { "--:--".into() };
-    let time_style = if has_track { Style::default().fg(C_TEXT).bg(bg) } else { dim };
+    let time_style = if has_track { Style::default().fg(c_text()).bg(bg) } else { dim };
 
     let fixed = 5 + 1 + 1 + 5; // left, gap, gap, right
     let bar_w = rect.width.saturating_sub(fixed as u16 + 1) as usize;
@@ -556,11 +576,11 @@ pub fn render_progress_row(frame: &mut Frame, app: &mut App, rect: Rect, panel: 
     let filled = filled.min(bar_w.saturating_sub(1));
     if has_track {
         let accent = Style::default()
-            .fg(if hovered { Color::White } else { theme.accent })
+            .fg(if hovered { c_text() } else { theme.accent })
             .bg(bg)
             .add_modifier(if hovered { Modifier::UNDERLINED | Modifier::BOLD } else { Modifier::empty() });
-        let rest = Style::default().fg(if hovered { C_MUTED } else { C_BORDER }).bg(bg);
-        let thumb = Style::default().fg(Color::White).bg(bg).add_modifier(Modifier::BOLD);
+        let rest = Style::default().fg(if hovered { c_muted() } else { c_border() }).bg(bg);
+        let thumb = Style::default().fg(c_text()).bg(bg).add_modifier(Modifier::BOLD);
         spans.push(Span::styled("━".repeat(filled), accent));
         spans.push(Span::styled(if hovered { "◉" } else { "●" }, thumb));
         let rem = bar_w.saturating_sub(filled + 1);
@@ -569,7 +589,7 @@ pub fn render_progress_row(frame: &mut Frame, app: &mut App, rect: Rect, panel: 
             app.hit_regions.push(HitRegion { rect: bar_rect, action: HitAction::ProgressBar });
         }
     } else {
-        spans.push(Span::styled("─".repeat(bar_w), Style::default().fg(C_BORDER).bg(bg)));
+        spans.push(Span::styled("─".repeat(bar_w), Style::default().fg(c_border()).bg(bg)));
     }
     spans.push(Span::styled(" ", normal));
     spans.push(Span::styled(right_label, time_style));
@@ -605,7 +625,7 @@ pub fn render_tile(frame: &mut Frame, rect: Rect, label: &str, color: Color) {
     if rect.width == 0 || rect.height == 0 {
         return;
     }
-    let style = Style::default().fg(Color::White).bg(color).add_modifier(Modifier::BOLD);
+    let style = Style::default().fg(c_text()).bg(color).add_modifier(Modifier::BOLD);
     let lines: Vec<Line<'static>> = (0..rect.height)
         .map(|i| {
             if i == rect.height / 2 {
@@ -627,7 +647,7 @@ fn accent_for(app: &App) -> Color {
     app.cover_loaded
         .as_ref()
         .map(|c| rgb(c.accent))
-        .unwrap_or(Color::Rgb(37, 99, 235))
+        .unwrap_or_else(c_accent)
 }
 
 fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -641,7 +661,7 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let panel = panel_style();
     let theme = app.theme;
-    let dim = Style::default().fg(C_DIM).bg(C_PANEL);
+    let dim = Style::default().fg(c_dim()).bg(c_panel());
     let has_track = app.player.current.is_some();
     let current_song = app.player.current_song_id().and_then(|id| app.songs.get(id)).cloned();
 
@@ -708,14 +728,14 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         let title = format!("{icon} {}", song.title);
         let title_t = truncate_display(&title, left_budget.saturating_sub(2));
         used += sw(&title_t);
-        b.plain(title_t, Style::default().fg(theme.accent).bg(C_PANEL).add_modifier(Modifier::BOLD));
+        b.plain(title_t, Style::default().fg(theme.accent).bg(c_panel()).add_modifier(Modifier::BOLD));
         let artist = format!(" — {}", app.artist_names(song));
         let rem = left_budget.saturating_sub(used);
         if rem > 2 {
-            b.plain(truncate_display(&artist, rem), Style::default().fg(C_MUTED).bg(C_PANEL));
+            b.plain(truncate_display(&artist, rem), Style::default().fg(c_muted()).bg(c_panel()));
         }
     } else {
-        b.plain("未在播放", Style::default().fg(C_MUTED).bg(C_PANEL).add_modifier(Modifier::BOLD));
+        b.plain("未在播放", Style::default().fg(c_muted()).bg(c_panel()).add_modifier(Modifier::BOLD));
         let hint = " · 按 / 搜索，或从首页选一首歌开始";
         let rem = left_budget.saturating_sub(sw("未在播放"));
         if rem > 2 {
@@ -725,7 +745,7 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let right_x = row0.x + row0.width - right_w as u16;
     if right_x > b.x {
         b.pad_to(right_x, panel);
-        let badge_style = if has_track { Style::default().fg(C_MUTED).bg(C_PANEL) } else { dim };
+        let badge_style = if has_track { Style::default().fg(c_muted()).bg(c_panel()) } else { dim };
         b.plain(truncate_display(&right_badge, right_w), badge_style);
     }
     frame.render_widget(Paragraph::new(b.line()).style(panel), row0);
@@ -739,10 +759,10 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let left_w = row2.width.saturating_sub(right_w + 1);
 
     let mut c = LineBuild::new(row2.x, row2.y, left_w);
-    let btn = Style::default().fg(C_TEXT).bg(C_PANEL).add_modifier(Modifier::BOLD);
-    let btn_dis = Style::default().fg(C_DIM).bg(C_PANEL);
-    let accent = Style::default().fg(theme.accent).bg(C_PANEL).add_modifier(Modifier::BOLD);
-    let sep = Style::default().fg(C_BORDER).bg(C_PANEL);
+    let btn = Style::default().fg(c_text()).bg(c_panel()).add_modifier(Modifier::BOLD);
+    let btn_dis = Style::default().fg(c_dim()).bg(c_panel());
+    let accent = Style::default().fg(theme.accent).bg(c_panel()).add_modifier(Modifier::BOLD);
+    let sep = Style::default().fg(c_border()).bg(c_panel());
 
     let transport_style = if has_track { btn } else { btn_dis };
     if has_track {
@@ -766,7 +786,7 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     c.plain(" ", panel);
     c.plain("│", sep);
     c.plain(" ", panel);
-    let mode_style = if has_track { Style::default().fg(theme.accent2).bg(C_PANEL).add_modifier(Modifier::BOLD) } else { btn_dis };
+    let mode_style = if has_track { Style::default().fg(theme.accent2).bg(c_panel()).add_modifier(Modifier::BOLD) } else { btn_dis };
     let mode_text = format!("{} {}", app.player.mode.icon(), app.player.mode.label());
     if has_track {
         c.click(mode_text, mode_style, app, HitAction::PlayMode);
@@ -777,7 +797,7 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     c.plain("│", sep);
     c.plain(" ", panel);
     let fav = current_song.as_ref().map(|s| app.library.is_favorite(&s.id)).unwrap_or(false);
-    let heart_style = if fav { Style::default().fg(C_PINK).bg(C_PANEL).add_modifier(Modifier::BOLD) } else { transport_style };
+    let heart_style = if fav { Style::default().fg(c_pink()).bg(c_panel()).add_modifier(Modifier::BOLD) } else { transport_style };
     if has_track {
         c.click(if fav { "♥" } else { "♡" }, heart_style, app, HitAction::PlayHeart);
     } else {
@@ -802,11 +822,11 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut r = LineBuild::new(row2.x + left_w + 1, row2.y, right_w);
     r.click("−", btn, app, HitAction::PlayVolumeDown);
     r.plain(" ", panel);
-    r.plain(format!("{}%", app.player.volume), Style::default().fg(C_TEXT).bg(C_PANEL));
+    r.plain(format!("{}%", app.player.volume), Style::default().fg(c_text()).bg(c_panel()));
     r.plain(" ", panel);
     r.click("+", btn, app, HitAction::PlayVolumeUp);
     r.plain(" ", panel);
-    let mute_style = if app.player.muted { Style::default().fg(C_ERROR).bg(C_PANEL).add_modifier(Modifier::BOLD) } else { btn };
+    let mute_style = if app.player.muted { Style::default().fg(c_error()).bg(c_panel()).add_modifier(Modifier::BOLD) } else { btn };
     r.click(if app.player.muted { "M!" } else { "M" }, mute_style, app, HitAction::PlayMute);
     frame.render_widget(Paragraph::new(r.line()).style(panel), Rect::new(row2.x + left_w + 1, row2.y, right_w, 1));
 }
@@ -842,21 +862,21 @@ pub fn row_line(row: &PageRow, selected: bool, width: usize, theme: &Theme, hove
     let base_bg = if selected {
         theme.selection
     } else if hovered {
-        C_HOVER
+        c_hover()
     } else {
-        C_BG
+        c_bg()
     };
-    let prefix_style = Style::default().fg(if selected { theme.accent } else { C_DIM }).bg(base_bg).add_modifier(Modifier::BOLD);
+    let prefix_style = Style::default().fg(if selected { theme.accent } else { c_dim() }).bg(base_bg).add_modifier(Modifier::BOLD);
     let mut title_mods = Modifier::BOLD;
     if hovered {
         title_mods |= Modifier::UNDERLINED;
     }
     let title_style = Style::default()
-        .fg(if selected || hovered { Color::White } else { C_TEXT })
+        .fg(c_text())
         .bg(base_bg)
         .add_modifier(title_mods);
-    let sub_style = Style::default().fg(if selected || hovered { C_TEXT } else { C_MUTED }).bg(base_bg);
-    let right_style = Style::default().fg(if selected { theme.accent } else { C_DIM }).bg(base_bg);
+    let sub_style = Style::default().fg(if selected || hovered { c_text() } else { c_muted() }).bg(base_bg);
+    let right_style = Style::default().fg(if selected { theme.accent } else { c_dim() }).bg(base_bg);
 
     let inner = width.saturating_sub(2);
     let mut spans = Vec::new();
@@ -867,7 +887,7 @@ pub fn row_line(row: &PageRow, selected: bool, width: usize, theme: &Theme, hove
             let text = pad_right(&row.title, inner);
             spans.push(Span::styled(
                 text,
-                Style::default().fg(theme.accent2).bg(C_BG).add_modifier(Modifier::BOLD),
+                Style::default().fg(theme.accent2).bg(c_bg()).add_modifier(Modifier::BOLD),
             ));
             return Line::from(spans);
         }
@@ -921,11 +941,11 @@ pub fn row_line(row: &PageRow, selected: bool, width: usize, theme: &Theme, hove
 pub fn render_empty_state(frame: &mut Frame, rect: Rect, icon: &str, title: &str, hints: &[&str]) {
     let mut lines = vec![
         Line::raw(""),
-        Line::styled(format!("{icon}  {title}"), Style::default().fg(C_TEXT).add_modifier(Modifier::BOLD)),
+        Line::styled(format!("{icon}  {title}"), Style::default().fg(c_text()).add_modifier(Modifier::BOLD)),
         Line::raw(""),
     ];
     for h in hints {
-        lines.push(Line::styled(format!("  {h}"), Style::default().fg(C_MUTED)));
+        lines.push(Line::styled(format!("  {h}"), Style::default().fg(c_muted())));
     }
     let y = rect.y + rect.height.saturating_sub(lines.len() as u16 + 3) / 2;
     let area = Rect::new(rect.x, y, rect.width, (lines.len() as u16).min(rect.height));
@@ -1032,9 +1052,9 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
     // Input row
     let editing = app.search.editing;
     let field_style = if editing {
-        Style::default().fg(C_TEXT).bg(C_PANEL_HI)
+        Style::default().fg(c_text()).bg(c_panel_hi())
     } else {
-        Style::default().fg(C_TEXT).bg(C_PANEL)
+        Style::default().fg(c_text()).bg(c_panel())
     };
     let hint = if editing {
         "  Enter 搜索并记入历史 · Esc 退出输入 · Ctrl+U 清空".to_string()
@@ -1044,7 +1064,7 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
     let hint_w = sw(&hint).min(area.width as usize / 2);
     let field_w = (area.width as usize).saturating_sub(2 + hint_w + 1).max(12);
     let mut b = LineBuild::new(input_row.x, input_row.y, input_row.width);
-    b.plain("⌕ ", Style::default().fg(theme.accent).bg(C_BG).add_modifier(Modifier::BOLD));
+    b.plain("⌕ ", Style::default().fg(theme.accent).bg(c_bg()).add_modifier(Modifier::BOLD));
     let text = if app.search.input.is_empty() {
         "输入歌名 / 歌手 / 专辑 / 歌单 / 歌词关键词…".to_string()
     } else if editing {
@@ -1063,17 +1083,17 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
     let hovered = app.pointer_in(field_rect);
     let field_text = pad_right(&text, field_w);
     let mut style = if placeholder && !editing {
-        Style::default().fg(C_DIM).bg(C_PANEL)
+        Style::default().fg(c_dim()).bg(c_panel())
     } else {
         field_style
     };
     if hovered {
-        style = style.bg(C_HOVER).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+        style = style.bg(c_hover()).add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
     }
     b.raw(field_text, style);
     app.hit_regions.push(HitRegion { rect: field_rect, action: HitAction::TopSearch });
     if hint_w > 2 {
-        b.plain(truncate_display(&hint, hint_w), Style::default().fg(C_DIM).bg(C_BG));
+        b.plain(truncate_display(&hint, hint_w), Style::default().fg(c_dim()).bg(c_bg()));
     }
     frame.render_widget(Paragraph::new(b.line()).style(base_style()), input_row);
 
@@ -1085,7 +1105,7 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
         let style = if active {
             Style::default().fg(theme.accent_fg).bg(theme.accent).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(C_MUTED).bg(C_BG)
+            Style::default().fg(c_muted()).bg(c_bg())
         };
         let label = format!(" {} ", kind.label());
         t.click(label, style, app, HitAction::SearchTab(kind));
@@ -1093,7 +1113,7 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     t.plain(
         format!(" [ ] 或 {} 切换 · 点击标签", match app.nav_mode() { crate::config::NavMode::Hjkl => "H/L", crate::config::NavMode::Arrows => "←/→" }),
-        Style::default().fg(C_DIM).bg(C_BG),
+        Style::default().fg(c_dim()).bg(c_bg()),
     );
     frame.render_widget(Paragraph::new(t.line()).style(base_style()), tabs_row);
 

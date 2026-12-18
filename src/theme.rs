@@ -1,10 +1,13 @@
-//! Colour theme with optional Material-style derivation from cover art.
+//! Material Design 3 style dynamic colour theme.
 //!
-//! The cover's dominant colour is boosted to a vivid accent, its relative
-//! luminance is constrained so that both "accent as foreground on the dark
-//! background" and "accent as button background with dark text" reach WCAG AA
-//! contrast (>= 4.5:1). A hue-rotated accent2 and a tinted selection colour are
-//! derived from the same source.
+//! `Theme::midnight()` keeps the original fixed dark palette. `Theme::from_cover`
+//! derives a full MD3-like tonal scheme from the cover's dominant colour using
+//! CIELAB tonal palettes (primary / secondary / tertiary / neutral / error):
+//! every surface (background, panels, elevated panels, borders, hover/selection),
+//! typography colour, semantic colour and accent is tinted consistently, not
+//! just the accent colour.
+
+use std::cell::RefCell;
 
 use ratatui::style::Color;
 
@@ -25,6 +28,50 @@ pub struct Theme {
     pub accent_fg_rgb: Rgb,
     pub selection: Color,
     pub selection_rgb: Rgb,
+
+    // Full MD3-style role palette used across the whole interface.
+    pub bg: Color,
+    pub bg_rgb: Rgb,
+    pub panel: Color,
+    pub panel_rgb: Rgb,
+    pub panel_hi: Color,
+    pub panel_hi_rgb: Rgb,
+    pub border: Color,
+    pub border_rgb: Rgb,
+    pub text: Color,
+    pub text_rgb: Rgb,
+    pub muted: Color,
+    pub muted_rgb: Rgb,
+    pub dim: Color,
+    pub dim_rgb: Rgb,
+    pub good: Color,
+    pub good_rgb: Rgb,
+    pub warn: Color,
+    pub warn_rgb: Rgb,
+    pub error: Color,
+    pub error_rgb: Rgb,
+    pub error_container: Color,
+    pub error_container_rgb: Rgb,
+    pub pink: Color,
+    pub pink_rgb: Rgb,
+    pub hover: Color,
+    pub hover_rgb: Rgb,
+    pub sel: Color,
+    pub sel_rgb: Rgb,
+}
+
+thread_local! {
+    static ACTIVE_THEME: RefCell<Theme> = RefCell::new(Theme::midnight());
+}
+
+/// Set the palette used by UI helpers for the current frame.
+pub fn set_active_theme(theme: Theme) {
+    ACTIVE_THEME.with(|cell| *cell.borrow_mut() = theme);
+}
+
+/// Palette active for the current render (defaults to midnight).
+pub fn active_theme() -> Theme {
+    ACTIVE_THEME.with(|cell| *cell.borrow())
 }
 
 impl Default for Theme {
@@ -36,6 +83,20 @@ impl Default for Theme {
 impl Theme {
     pub fn midnight() -> Self {
         let (accent, accent2, selection, fg) = ((56, 189, 248), (167, 139, 250), (30, 58, 95), (15, 23, 42));
+        let bg = BG_RGB;
+        let panel = PANEL_RGB;
+        let panel_hi = (30, 41, 59);
+        let border = (51, 65, 85);
+        let text = (226, 232, 240);
+        let muted = (148, 163, 184);
+        let dim = (100, 116, 139);
+        let good = (74, 222, 128);
+        let warn = (251, 191, 36);
+        let error = (248, 113, 113);
+        let error_container = (127, 29, 29);
+        let pink = (244, 114, 182);
+        let hover = (32, 45, 68);
+        let sel = (30, 58, 95);
         Self {
             name: "midnight",
             follow_cover: false,
@@ -47,54 +108,113 @@ impl Theme {
             accent_fg_rgb: fg,
             selection: to_color(selection),
             selection_rgb: selection,
+            bg: to_color(bg),
+            bg_rgb: bg,
+            panel: to_color(panel),
+            panel_rgb: panel,
+            panel_hi: to_color(panel_hi),
+            panel_hi_rgb: panel_hi,
+            border: to_color(border),
+            border_rgb: border,
+            text: to_color(text),
+            text_rgb: text,
+            muted: to_color(muted),
+            muted_rgb: muted,
+            dim: to_color(dim),
+            dim_rgb: dim,
+            good: to_color(good),
+            good_rgb: good,
+            warn: to_color(warn),
+            warn_rgb: warn,
+            error: to_color(error),
+            error_rgb: error,
+            error_container: to_color(error_container),
+            error_container_rgb: error_container,
+            pink: to_color(pink),
+            pink_rgb: pink,
+            hover: to_color(hover),
+            hover_rgb: hover,
+            sel: to_color(sel),
+            sel_rgb: sel,
         }
     }
 
-    /// Derive a readable palette from a cover's dominant colour.
+    /// Derive a full Material Design 3-like dark tonal scheme from the cover's
+    /// dominant colour (CIELAB tonal palettes; primary / tertiary / neutral /
+    /// neutral-variant / error roles mapped to dark-theme tones).
     pub fn from_cover(dominant: Rgb) -> Self {
-        // 1) make the accent vivid (push saturation) and bring its relative
-        //    luminance into a band where contrast with both the dark background
-        //    and dark-on-accent text is comfortably >= 4.5:1.
-        let vivid = vivid_rgb(dominant);
-        let accent = fit_luminance(vivid, 0.27, 0.70);
-        // 2) second accent: hue-shifted and readable as foreground on dark panels.
-        let shifted = rotate_hue(accent, 48.0);
-        let accent2 = fit_luminance(boost_saturation(shifted, 0.15), 0.30, 0.78);
-        // 3) text drawn on top of accent-filled widgets: pick the higher-contrast
-        //    of near-black and white, then nudge the accent if necessary.
-        let dark_fg: Rgb = (15, 23, 42);
-        let light_fg: Rgb = (248, 250, 252);
-        let (mut accent, fg) = if contrast_ratio(accent, dark_fg) >= contrast_ratio(accent, light_fg) {
-            (accent, dark_fg)
-        } else {
-            (accent, light_fg)
-        };
-        if contrast_ratio(accent, fg) < 4.5 {
-            // extremely rare after the luminance fit; move away from fg until AA is met
-            for _ in 0..24 {
-                if contrast_ratio(accent, fg) >= 4.5 {
-                    break;
-                }
-                accent = if relative_luminance(fg) > 0.5 {
-                    scale_rgb(accent, 0.94)
-                } else {
-                    blend(accent, (255, 255, 255), 0.08)
-                };
-            }
-        }
-        // tinted panel colour that keeps light text readable
-        let selection = blend(BG_RGB, accent, 0.30);
+        let (_, la, lb) = rgb_to_lab(dominant);
+        let seed_chroma = (la * la + lb * lb).sqrt();
+        let hue = if seed_chroma < 0.5 { 264.0 } else { lb.atan2(la).to_degrees() };
+
+        // MD3-style tonal palettes: hue changes per role, chroma is bounded to
+        // produce vivid yet harmonious accents and subtly tinted neutrals.
+        let primary_c = seed_chroma.clamp(30.0, 56.0);
+        let secondary_c = (primary_c * 0.45).clamp(12.0, 24.0);
+        let tertiary_c = (primary_c * 0.9).clamp(26.0, 50.0);
+        let neutral_c = (4.0 + seed_chroma * 0.06).clamp(4.0, 10.0);
+        let nv_c = (8.0 + seed_chroma * 0.10).clamp(8.0, 16.0);
+
+        let primary = tone(hue, primary_c, 80.0);
+        let on_primary = tone(hue, primary_c, 20.0);
+        let primary_container = tone(hue, primary_c, 30.0);
+        let tertiary = tone(hue + 58.0, tertiary_c, 80.0);
+        let secondary = tone(hue + 12.0, secondary_c, 80.0);
+
+        // Dark scheme surfaces: neutral tones 6/10/15 with a subtle seed tint.
+        let bg = tone(hue, neutral_c, 6.0);
+        let panel = tone(hue, neutral_c, 10.0);
+        let panel_hi = tone(hue, neutral_c, 15.0);
+        let hover = tone(hue, nv_c, 20.0);
+        let border = tone(hue, nv_c, 30.0);
+        let text = tone(hue, neutral_c, 92.0);
+        let muted = tone(hue, nv_c, 80.0);
+        let dim = tone(hue, nv_c, 60.0);
+
+        let good = tone(145.0, 36.0, 80.0);
+        let warn = tone(80.0, 58.0, 80.0);
+        let error = tone(28.0, 68.0, 80.0);
+        let error_container = tone(28.0, 68.0, 30.0);
+
         Self {
             name: "cover",
             follow_cover: true,
-            accent: to_color(accent),
-            accent_rgb: accent,
-            accent2: to_color(accent2),
-            accent2_rgb: accent2,
-            accent_fg: to_color(fg),
-            accent_fg_rgb: fg,
-            selection: to_color(selection),
-            selection_rgb: selection,
+            accent: to_color(primary),
+            accent_rgb: primary,
+            accent2: to_color(tertiary),
+            accent2_rgb: tertiary,
+            accent_fg: to_color(on_primary),
+            accent_fg_rgb: on_primary,
+            selection: to_color(primary_container),
+            selection_rgb: primary_container,
+            bg: to_color(bg),
+            bg_rgb: bg,
+            panel: to_color(panel),
+            panel_rgb: panel,
+            panel_hi: to_color(panel_hi),
+            panel_hi_rgb: panel_hi,
+            border: to_color(border),
+            border_rgb: border,
+            text: to_color(text),
+            text_rgb: text,
+            muted: to_color(muted),
+            muted_rgb: muted,
+            dim: to_color(dim),
+            dim_rgb: dim,
+            good: to_color(good),
+            good_rgb: good,
+            warn: to_color(warn),
+            warn_rgb: warn,
+            error: to_color(error),
+            error_rgb: error,
+            error_container: to_color(error_container),
+            error_container_rgb: error_container,
+            pink: to_color(secondary),
+            pink_rgb: secondary,
+            hover: to_color(hover),
+            hover_rgb: hover,
+            sel: to_color(primary_container),
+            sel_rgb: primary_container,
         }
     }
 }
@@ -109,13 +229,9 @@ pub fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
     (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
-fn scale_rgb(c: Rgb, f: f32) -> Rgb {
-    (
-        (c.0 as f32 * f).clamp(0.0, 255.0).round() as u8,
-        (c.1 as f32 * f).clamp(0.0, 255.0).round() as u8,
-        (c.2 as f32 * f).clamp(0.0, 255.0).round() as u8,
-    )
-}
+// ---------------------------------------------------------------------------
+// WCAG luminance / contrast
+// ---------------------------------------------------------------------------
 
 /// WCAG 2.x relative luminance of an sRGB colour.
 pub fn relative_luminance(c: Rgb) -> f32 {
@@ -138,111 +254,86 @@ pub fn contrast_ratio(a: Rgb, b: Rgb) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Adjust brightness (mix toward white or black) until relative luminance is
-/// within `[min_l, max_l]`.
-pub fn fit_luminance(c: Rgb, min_l: f32, max_l: f32) -> Rgb {
-    let mut out = c;
-    let mut lum = relative_luminance(out);
-    if lum < min_l {
-        // mix toward white in small steps
-        let mut t = 0.0f32;
-        while lum < min_l && t < 1.0 {
-            t = (t + 0.04).min(1.0);
-            out = blend(c, (255, 255, 255), t);
-            lum = relative_luminance(out);
-        }
-        // if still too dark (e.g. pure black input), use a grey with the minimum luminance
-        if lum < min_l {
-            let mut v = 0u8;
-            while relative_luminance((v, v, v)) < min_l && v < 255 {
-                v += 1;
-            }
-            out = (v, v, v);
-        }
-    } else if lum > max_l {
-        let mut t = 0.0f32;
-        while lum > max_l && t < 1.0 {
-            t = (t + 0.04).min(1.0);
-            out = blend(c, (0, 0, 0), t);
-            lum = relative_luminance(out);
-        }
-        if lum > max_l {
-            let mut v = 255u8;
-            while relative_luminance((v, v, v)) > max_l && v > 0 {
-                v -= 1;
-            }
-            out = (v, v, v);
-        }
-    }
-    out
-}
+// ---------------------------------------------------------------------------
+// CIELAB tonal palette (D65) — used for MD3-style dynamic colour roles
+// ---------------------------------------------------------------------------
 
-fn rgb_to_hsl(c: Rgb) -> (f32, f32, f32) {
-    let (r, g, b) = (c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0);
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) / 2.0;
-    if (max - min).abs() < 1e-6 {
-        return (0.0, 0.0, l);
-    }
-    let d = max - min;
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
-    let h = if (max - r).abs() < 1e-6 {
-        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
-    } else if (max - g).abs() < 1e-6 {
-        ((b - r) / d + 2.0) / 6.0
+fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
     } else {
-        ((r - g) / d + 4.0) / 6.0
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(v: f32) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let s = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn rgb_to_lab(c: Rgb) -> (f32, f32, f32) {
+    let r = srgb_to_linear(c.0 as f32 / 255.0);
+    let g = srgb_to_linear(c.1 as f32 / 255.0);
+    let b = srgb_to_linear(c.2 as f32 / 255.0);
+    let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
+    let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+    let z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b;
+    let f = |t: f32| -> f32 {
+        let e = 216.0 / 24389.0;
+        let k = 24389.0 / 27.0;
+        if t > e { t.cbrt() } else { (k * t + 16.0) / 116.0 }
     };
-    (h, s, l)
+    let fx = f(x / 0.95047);
+    let fy = f(y / 1.0);
+    let fz = f(z / 1.08883);
+    (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
 }
 
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Rgb {
-    if s <= 1e-6 {
-        let v = (l * 255.0).round().clamp(0.0, 255.0) as u8;
-        return (v, v, v);
-    }
-    fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
-        if t < 0.0 {
-            t += 1.0;
-        }
-        if t > 1.0 {
-            t -= 1.0;
-        }
-        if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 1.0 / 2.0 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+fn lab_to_linear_rgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
+    let fy = (l + 16.0) / 116.0;
+    let fx = fy + a / 500.0;
+    let fz = fy - b / 200.0;
+    let finv = |t: f32| -> f32 {
+        let d = 6.0 / 29.0;
+        if t > d { t * t * t } else { 3.0 * d * d * (t - 4.0 / 29.0) }
+    };
+    let x = 0.95047 * finv(fx);
+    let y = 1.0 * finv(fy);
+    let z = 1.08883 * finv(fz);
+    let r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z;
+    let g = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z;
+    let bl = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z;
+    (r, g, bl)
+}
+
+fn tone(hue_deg: f32, chroma: f32, l: f32) -> Rgb {
+    let rad = hue_deg.to_radians();
+    let a = chroma * rad.cos();
+    let b = chroma * rad.sin();
+    let in_gamut = |scale: f32| -> Option<Rgb> {
+        let (r, g, bl) = lab_to_linear_rgb(l, a * scale, b * scale);
+        let eps = 1e-4;
+        if r >= -eps && r <= 1.0 + eps && g >= -eps && g <= 1.0 + eps && bl >= -eps && bl <= 1.0 + eps {
+            Some((linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(bl)))
         } else {
-            p
+            None
+        }
+    };
+    if let Some(c) = in_gamut(1.0) {
+        return c;
+    }
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..14 {
+        let mid = (lo + hi) / 2.0;
+        if in_gamut(mid).is_some() {
+            lo = mid;
+        } else {
+            hi = mid;
         }
     }
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
-    let p = 2.0 * l - q;
-    let h = h.rem_euclid(1.0);
-    (
-        (hue_to_rgb(p, q, h + 1.0 / 3.0) * 255.0).round().clamp(0.0, 255.0) as u8,
-        (hue_to_rgb(p, q, h) * 255.0).round().clamp(0.0, 255.0) as u8,
-        (hue_to_rgb(p, q, h - 1.0 / 3.0) * 255.0).round().clamp(0.0, 255.0) as u8,
-    )
-}
-
-pub fn rotate_hue(c: Rgb, degrees: f32) -> Rgb {
-    let (h, s, l) = rgb_to_hsl(c);
-    hsl_to_rgb(h + degrees / 360.0, s, l)
-}
-
-fn boost_saturation(c: Rgb, min_s: f32) -> Rgb {
-    let (h, s, l) = rgb_to_hsl(c);
-    hsl_to_rgb(h, s.max(min_s), l)
-}
-
-/// Make a washed-out cover average vivid enough to work as an accent.
-fn vivid_rgb(c: Rgb) -> Rgb {
-    let (h, s, l) = rgb_to_hsl(c);
-    hsl_to_rgb(h, s.max(0.62), l.clamp(0.42, 0.62))
+    in_gamut(lo).unwrap_or((128, 128, 128))
 }
 
 #[cfg(test)]
@@ -266,10 +357,14 @@ mod tests {
     #[test]
     fn midnight_palette_meets_wcag_aa() {
         let t = Theme::midnight();
+        assert_eq!(t.bg_rgb, BG_RGB);
+        assert_eq!(t.panel_rgb, PANEL_RGB);
         assert!(contrast_ratio(t.accent_rgb, BG_RGB) >= 4.5);
         assert!(contrast_ratio(t.accent_rgb, t.accent_fg_rgb) >= 4.5);
         assert!(contrast_ratio(t.accent2_rgb, BG_RGB) >= 4.5);
         assert!(contrast_ratio((226, 232, 240), t.selection_rgb) >= 4.5);
+        assert!(contrast_ratio(t.text_rgb, t.bg_rgb) >= 4.5);
+        assert!(contrast_ratio(t.text_rgb, t.panel_rgb) >= 4.5);
     }
 
     #[test]
@@ -288,7 +383,34 @@ mod tests {
             assert!(c4 >= 4.5, "accent2 on panel for {c:?}: {c4}");
             assert!(c5 >= 4.5, "text on selection for {c:?}: {c5}");
             assert_ne!(t.accent_rgb, t.selection_rgb);
+            // Whole-interface MD3 roles are usable on the derived surfaces.
+            assert!(contrast_ratio(t.text_rgb, t.bg_rgb) >= 4.5, "text on bg for {c:?}");
+            assert!(contrast_ratio(t.text_rgb, t.panel_rgb) >= 4.5, "text on panel for {c:?}");
+            assert!(contrast_ratio(t.muted_rgb, t.panel_rgb) >= 4.5, "muted on panel for {c:?}");
+            assert!(contrast_ratio(t.accent_rgb, t.panel_rgb) >= 4.5, "accent on panel for {c:?}");
+            assert!(contrast_ratio(t.error_rgb, t.panel_rgb) >= 3.0, "error on panel for {c:?}");
+            assert_ne!(t.bg_rgb, t.panel_rgb);
+            assert_ne!(t.panel_rgb, t.panel_hi_rgb);
+            assert_ne!(t.panel_rgb, t.border_rgb);
         }
+    }
+
+    #[test]
+    fn dynamic_theme_tints_the_whole_interface_not_only_accent() {
+        let red = Theme::from_cover((220, 40, 60));
+        let blue = Theme::from_cover((40, 80, 220));
+        // Surfaces and text roles all vary with the seed colour.
+        assert_ne!(red.bg_rgb, blue.bg_rgb);
+        assert_ne!(red.panel_rgb, blue.panel_rgb);
+        assert_ne!(red.panel_hi_rgb, blue.panel_hi_rgb);
+        assert_ne!(red.border_rgb, blue.border_rgb);
+        assert_ne!(red.hover_rgb, blue.hover_rgb);
+        // Dynamic surfaces are no longer the fixed midnight slate.
+        assert_ne!(red.bg_rgb, BG_RGB);
+        assert_ne!(red.panel_rgb, PANEL_RGB);
+        // Red seed yields visibly warm surfaces (red channel > blue channel).
+        assert!(red.bg_rgb.0 > red.bg_rgb.2, "red-tinted bg: {:?}", red.bg_rgb);
+        assert!(blue.bg_rgb.2 > blue.bg_rgb.0, "blue-tinted bg: {:?}", blue.bg_rgb);
     }
 
     #[test]
@@ -298,6 +420,16 @@ mod tests {
         assert_eq!(a, b);
         // a strong red stays reddish (red channel dominates)
         assert!(a.accent_rgb.0 > a.accent_rgb.1 && a.accent_rgb.0 > a.accent_rgb.2);
+    }
+
+    #[test]
+    fn active_theme_is_thread_local_and_switchable() {
+        set_active_theme(Theme::midnight());
+        assert_eq!(active_theme().name, "midnight");
+        let t = Theme::from_cover((220, 40, 60));
+        set_active_theme(t);
+        assert_eq!(active_theme(), t);
+        set_active_theme(Theme::midnight());
     }
 
     #[test]
