@@ -186,9 +186,19 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
     let result = (|| -> Result<(), String> {
         loop {
             let mut got = false;
-            while let Ok(msg) = rx.try_recv() {
-                app.update(msg);
-                got = true;
+            // Drain worker messages in bounded batches. Under heavy event
+            // bursts (e.g. many download progress updates) draining forever
+            // would starve keyboard/mouse handling and freeze the UI.
+            let mut drained = 0usize;
+            while drained < 256 {
+                match rx.try_recv() {
+                    Ok(msg) => {
+                        app.update(msg);
+                        got = true;
+                        drained += 1;
+                    }
+                    Err(_) => break,
+                }
             }
             if event::poll(Duration::from_millis(if got { 0 } else { 16 })).map_err(|e| format!("事件轮询失败: {e}"))? {
                 let ev = event::read().map_err(|e| format!("读取事件失败: {e}"))?;

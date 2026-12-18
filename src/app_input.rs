@@ -398,11 +398,24 @@ impl App {
                 self.select_all_current_songs();
                 return true;
             }
+            // Ctrl+Enter enters selection mode and toggles the cursor row.
+            if ctrl && key.code == KeyCode::Enter {
+                if let Some(song_id) = self.song_id_at_selection_cursor() {
+                    self.toggle_selection_song(&song_id);
+                }
+                return true;
+            }
             if let Some(delta) = self.selection_ctrl_delta(&key) {
                 self.selection_ctrl_move(delta);
                 return true;
             }
             if self.selection.active {
+                if key.code == KeyCode::Enter {
+                    if let Some(song_id) = self.song_id_at_selection_cursor() {
+                        self.toggle_selection_song(&song_id);
+                    }
+                    return true;
+                }
                 if key.code == KeyCode::Delete {
                     self.open_remove_selected_confirm();
                     return true;
@@ -483,6 +496,14 @@ impl App {
                     }
                 }
                 Route::Downloads => {
+                    if plain && c == 'r' {
+                        self.resume_all_downloads();
+                        return true;
+                    }
+                    if plain && c == 'p' {
+                        self.pause_all_downloads();
+                        return true;
+                    }
                     if plain && c == 'x' {
                         self.download_delete_selected();
                         return true;
@@ -583,9 +604,9 @@ impl App {
         false
     }
 
-    /// Ctrl + ↑/↓ / J/K on playlist/Favorites pages: keyboard multi-select.
-    /// Ctrl is used instead of Shift because many terminals reserve Shift for
-    /// text selection / mouse override shortcuts.
+    /// Ctrl + ↑/↓ / J/K on playlist/Favorites pages: enter selection mode /
+    /// keyboard multi-select. Ctrl is used instead of Shift because many
+    /// terminals reserve Shift for text selection or mouse override shortcuts.
     fn selection_ctrl_delta(&self, key: &KeyEvent) -> Option<i64> {
         if !key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
             return None;
@@ -918,7 +939,7 @@ impl App {
         let state = self.current_list_state();
         let row_idx = selected_row_index(&rows, state.sel)?;
         match &rows[row_idx].kind {
-            RowKind::Download(id) if id != "current" => Some(id.clone()),
+            RowKind::Download(id) if !matches!(id.as_str(), "current" | "resume_all" | "pause_all") => Some(id.clone()),
             _ => None,
         }
     }
@@ -1927,12 +1948,10 @@ impl App {
                     self.store_list_state(state);
                     if self.route_supports_selection() {
                         let ctrl = modifiers.contains(KeyModifiers::CONTROL);
-                        // Clicking the rendered `[x] / [ ]` checkbox toggles the
-                        // row without any modifier once selection mode is active.
-                        let checkbox_hit = self.selection.active
-                            && col >= region.rect.x.saturating_add(2)
-                            && col < region.rect.x.saturating_add(6);
-                        if ctrl || checkbox_hit {
+                        // Ctrl+click enters selection mode and toggles the row.
+                        // Once inside, plain clicks anywhere on a row (including
+                        // its [ ]/[x] checkbox) directly toggle selection.
+                        if self.selection.active || ctrl {
                             let song_id = selected_row_index(&rows, sel).and_then(|idx| match &rows[idx].kind {
                                 RowKind::Song(id) => Some(id.clone()),
                                 _ => None,
@@ -1940,11 +1959,6 @@ impl App {
                             if let Some(song_id) = song_id {
                                 self.toggle_selection_song(&song_id);
                             }
-                            return;
-                        }
-                        // While editing with the mouse, a plain click only
-                        // moves the cursor; it does not start playback.
-                        if self.selection.active {
                             return;
                         }
                     }

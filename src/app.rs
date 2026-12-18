@@ -32,6 +32,9 @@ use crate::vip::{apply_result, identity_from_parts, perform_claim, should_auto_r
 
 pub const MIN_WIDTH: u16 = 80;
 pub const MIN_HEIGHT: u16 = 24;
+/// Maximum concurrently active download workers. Keeping this small prevents
+/// mass "download all" selections from flooding the UI event channel/SQLite.
+pub const MAX_ACTIVE_DOWNLOADS: usize = 3;
 
 // ---------------------------------------------------------------------------
 // Messages
@@ -1581,8 +1584,32 @@ impl App {
                 return;
             }
         }
-        self.spawn_download_worker(id, song_id.to_string(), quality, dest);
+        self.pump_download_queue();
         self.toast(format!("开始下载：{title}（{}）", quality.label()), false);
+    }
+
+    /// Start queued download tasks up to `MAX_ACTIVE_DOWNLOADS`. Called after
+    /// adding, resuming, cancelling, finishing or deleting tasks so the queue
+    /// drains without ever spawning dozens/hundreds of workers at once.
+    fn pump_download_queue(&mut self) {
+        while self.download_stop.len() < MAX_ACTIVE_DOWNLOADS {
+            let next = self
+                .downloads
+                .iter()
+                .find(|d| d.status == DownloadStatus::Queued && !self.download_stop.contains_key(&d.id))
+                .map(|d| (d.id.clone(), d.song_id.clone(), d.quality, d.file_path.clone()));
+            let Some((id, song_id, quality, file_path)) = next else { break };
+            let Some(dest) = file_path.map(PathBuf::from) else {
+                if let Some(t) = self.downloads.iter_mut().find(|d| d.id == id) {
+                    t.status = DownloadStatus::Failed;
+                    t.error = Some("下载任务缺少目标路径".into());
+                    t.updated_at = now_ts();
+                    let _ = self.store.save_download(t);
+                }
+                continue;
+            };
+            self.spawn_download_worker(id, song_id, quality, dest);
+        }
     }
 
     fn spawn_download_worker(&mut self, task_id: String, song_id: String, quality: Quality, dest: PathBuf) {
@@ -1626,7 +1653,8 @@ impl App {
         if let Some(t) = self.downloads.iter().find(|d| d.id == task_id) {
             let _ = self.store.save_download(t);
         }
-        self.spawn_download_worker(task_id.to_string(), task.song_id.clone(), task.quality, dest);
+        let _ = dest;
+        self.pump_download_queue();
         let title = self.songs.get(&task.song_id).map(|s| s.title.clone()).unwrap_or_else(|| task.song_id.clone());
         self.toast(format!("继续下载：{title}"), false);
     }
@@ -1659,7 +1687,65 @@ impl App {
                 let _ = self.store.save_download(t);
             }
         }
+        self.pump_download_queue();
         self.toast(msg, false);
+    }
+
+    /// Resume every paused/cancelled/failed download task (button + `R`).
+    pub fn resume_all_downloads(&mut self) {
+        let ids: Vec<String> = self
+            .downloads
+            .iter()
+            .filter(|d| matches!(d.status, DownloadStatus::Paused | DownloadStatus::Cancelled | DownloadStatus::Failed))
+            .map(|d| d.id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.pump_download_queue();
+            self.toast("没有已暂停或失败的下载任务", false);
+            return;
+        }
+        let count = ids.len();
+        for id in &ids {
+            if let Some(t) = self.downloads.iter_mut().find(|d| &d.id == id) {
+                t.status = DownloadStatus::Queued;
+                t.error = None;
+                t.updated_at = now_ts();
+                let _ = self.store.save_download(t);
+            }
+        }
+        self.pump_download_queue();
+        self.toast(format!("已继续 {count} 个下载任务"), false);
+    }
+
+    /// Pause every queued/running download task while keeping partial files for
+    /// later resume (button + `P`). The scheduler is not pumped here so paused
+    /// slots are not immediately refilled.
+    pub fn pause_all_downloads(&mut self) {
+        let ids: Vec<String> = self
+            .downloads
+            .iter()
+            .filter(|d| matches!(d.status, DownloadStatus::Queued | DownloadStatus::Running))
+            .map(|d| d.id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.toast("没有正在进行的下载任务", false);
+            return;
+        }
+        let count = ids.len();
+        for id in &ids {
+            if let Some(stop) = self.download_stop.remove(id) {
+                stop.store(true, Ordering::SeqCst);
+            }
+            if let Some(t) = self.downloads.iter_mut().find(|d| &d.id == id) {
+                if matches!(t.status, DownloadStatus::Queued | DownloadStatus::Running) {
+                    t.status = DownloadStatus::Cancelled;
+                    t.error = None;
+                    t.updated_at = now_ts();
+                    let _ = self.store.save_download(t);
+                }
+            }
+        }
+        self.toast(format!("已暂停 {count} 个下载任务（已保留进度，可按 R 继续）"), false);
     }
 
     pub fn delete_download(&mut self, task_id: &str) {
@@ -1673,6 +1759,7 @@ impl App {
         }
         self.downloads.retain(|d| d.id != task_id);
         let _ = self.store.delete_download(task_id);
+        self.pump_download_queue();
         self.clamp_current_selection();
         self.toast("已删除下载任务及本地文件", false);
     }
@@ -1693,36 +1780,48 @@ impl App {
                     if t.status == DownloadStatus::Cancelled {
                         return;
                     }
+                    let old_status = t.status;
+                    let old_updated = t.updated_at;
                     t.status = DownloadStatus::Running;
                     t.bytes_done = bytes_done;
                     if bytes_total.is_some() {
                         t.bytes_total = bytes_total;
                     }
                     t.error = None;
-                    t.updated_at = now_ts();
-                    let _ = self.store.save_download(t);
+                    let now = now_ts();
+                    t.updated_at = now;
+                    // Persist progress at most ~once per second per task instead
+                    // of on every 45ms progress event (mass downloads otherwise
+                    // hammer SQLite from the UI thread).
+                    if old_status != DownloadStatus::Running || old_updated != now {
+                        let _ = self.store.save_download(t);
+                    }
                 }
             }
             DownloadEvent::Finished { task_id, path, bytes } => {
                 self.download_stop.remove(&task_id);
                 let mut finished_song: Option<String> = None;
+                let mut cancelled = false;
                 if let Some(t) = self.downloads.iter_mut().find(|d| d.id == task_id) {
                     if t.status == DownloadStatus::Cancelled {
-                        return;
+                        cancelled = true;
+                    } else {
+                        t.status = DownloadStatus::Done;
+                        t.bytes_done = bytes;
+                        t.bytes_total = Some(bytes);
+                        t.file_path = Some(path);
+                        t.error = None;
+                        t.updated_at = now_ts();
+                        let _ = self.store.save_download(t);
+                        finished_song = Some(t.song_id.clone());
                     }
-                    t.status = DownloadStatus::Done;
-                    t.bytes_done = bytes;
-                    t.bytes_total = Some(bytes);
-                    t.file_path = Some(path);
-                    t.error = None;
-                    t.updated_at = now_ts();
-                    let _ = self.store.save_download(t);
-                    finished_song = Some(t.song_id.clone());
                 }
                 if let Some(sid) = finished_song {
                     let title = self.songs.get(&sid).map(|s| s.title.clone()).unwrap_or(sid);
                     self.toast(format!("下载完成：{title}（Enter 可离线播放）"), false);
                 }
+                let _ = cancelled;
+                self.pump_download_queue();
             }
             DownloadEvent::Failed { task_id, error } => {
                 self.download_stop.remove(&task_id);
@@ -1732,16 +1831,16 @@ impl App {
                     .find(|d| d.id == task_id)
                     .map(|d| d.status == DownloadStatus::Cancelled)
                     .unwrap_or(false);
-                if cancelled {
-                    return;
+                if !cancelled {
+                    if let Some(t) = self.downloads.iter_mut().find(|d| d.id == task_id) {
+                        t.status = DownloadStatus::Failed;
+                        t.error = Some(error.clone());
+                        t.updated_at = now_ts();
+                        let _ = self.store.save_download(t);
+                    }
+                    self.toast(format!("下载失败：{error}（Enter 重试）"), true);
                 }
-                if let Some(t) = self.downloads.iter_mut().find(|d| d.id == task_id) {
-                    t.status = DownloadStatus::Failed;
-                    t.error = Some(error.clone());
-                    t.updated_at = now_ts();
-                    let _ = self.store.save_download(t);
-                }
-                self.toast(format!("下载失败：{error}（Enter 重试）"), true);
+                self.pump_download_queue();
             }
         }
     }
@@ -3370,9 +3469,19 @@ impl App {
         if !self.selection.active {
             self.selection.active = true;
             self.toast(
-                "选择模式：Ctrl+点击 / Ctrl+↑↓ / Ctrl+J/K 多选（或点击勾选框） · Ctrl+A 全选 · X 移除 · D 下载 · M 加入歌单 · Esc 退出",
+                "已进入选择模式：点击行/勾选框或 Enter 勾选/取消 · ↑↓ 移动 · Ctrl+A 全选 · X 移除 · D 下载 · M 加入歌单 · Esc 退出",
                 false,
             );
+        }
+    }
+
+    /// Song id under the list cursor on the current playlist/favorites page.
+    pub fn song_id_at_selection_cursor(&self) -> Option<String> {
+        let rows = self.current_rows();
+        let row_idx = selected_row_index(&rows, self.current_list_state().sel)?;
+        match &rows[row_idx].kind {
+            RowKind::Song(id) => Some(id.clone()),
+            _ => None,
         }
     }
 

@@ -1652,8 +1652,17 @@ fn download_can_be_paused_resumed_and_cancelled() {
     h.pump(80);
     h.key(KeyCode::Char('6'));
     let _ = h.render(80, 24);
-    // select the task row (ordinal 1: after the "download current" action)
-    h.key(KeyCode::Char('j'));
+    // select the actual task row (after the action rows)
+    let task_ord = h
+        .app
+        .downloads_rows()
+        .iter()
+        .filter(|r| r.is_selectable())
+        .position(|r| matches!(&r.kind, RowKind::Download(id) if id == &task_id))
+        .expect("task row ordinal");
+    for _ in 0..task_ord {
+        h.key(KeyCode::Char('j'));
+    }
     h.key(KeyCode::Char('c'));
     h.pump(80);
     let t = h.app.downloads.iter().find(|d| d.id == task_id).unwrap().clone();
@@ -1668,6 +1677,132 @@ fn download_can_be_paused_resumed_and_cancelled() {
     // delete via X
     h.key(KeyCode::Char('x'));
     assert!(h.app.downloads.is_empty());
+}
+
+#[test]
+fn downloads_resume_pause_all_buttons_shortcuts_and_mass_download_stays_bounded() {
+    use kugou_tui::app::MAX_ACTIVE_DOWNLOADS;
+
+    let mut h = Harness::new(false);
+    for i in 1..=12 {
+        let sid = format!("s{i:02}");
+        h.app.library.toggle_favorite(&sid, h.app.store.as_ref()).unwrap();
+    }
+    h.app.navigate(Route::Favorites);
+    let _ = h.render(80, 24);
+    // Ctrl+A then D requests downloads for all 12 songs.
+    h.key_mod(KeyCode::Char('a'), KeyModifiers::CONTROL);
+    assert_eq!(h.app.selection_count(), 12);
+    h.key(KeyCode::Char('d'));
+    assert_eq!(h.app.downloads.len(), 12);
+    assert!(
+        h.app.download_stop.len() <= MAX_ACTIVE_DOWNLOADS,
+        "active workers must be capped, got {}",
+        h.app.download_stop.len()
+    );
+    assert!(
+        h.app.downloads.iter().filter(|d| d.status == DownloadStatus::Queued).count() >= 9,
+        "remaining tasks must stay queued instead of spawning a thread each"
+    );
+
+    // Downloads page shows the one-click buttons and shortcut hints.
+    h.app.navigate(Route::Downloads);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("继续全部任务（R）"), "resume-all button missing:\n{s}");
+    assert!(s.contains("暂停全部任务（P）"), "pause-all button missing:\n{s}");
+    let hint = bottom_hint(&s);
+    assert!(hint.contains('R') && hint.contains("继续全部"), "resume-all hint missing: {hint}");
+    assert!(hint.contains('P') && hint.contains("暂停全部"), "pause-all hint missing: {hint}");
+
+    // P (shortcut) pauses every queued/running task and stops active workers.
+    h.key(KeyCode::Char('p'));
+    assert_eq!(h.app.download_stop.len(), 0, "pause all must clear active workers");
+    assert!(
+        h.app.downloads.iter().all(|d| d.status == DownloadStatus::Cancelled),
+        "all tasks should be paused: {:?}",
+        h.app.downloads.iter().map(|d| d.status).collect::<Vec<_>>()
+    );
+
+    // Let old workers observe their stop flags before resuming the same tasks.
+    h.pump(60);
+
+    // R (shortcut) resumes all tasks; only the capped number of workers starts.
+    h.key(KeyCode::Char('r'));
+    assert!(
+        h.app.downloads.iter().all(|d| !matches!(d.status, DownloadStatus::Cancelled | DownloadStatus::Failed | DownloadStatus::Paused)),
+        "resume all should queue every resumable task"
+    );
+    assert!(
+        h.app.download_stop.len() >= 1 && h.app.download_stop.len() <= MAX_ACTIVE_DOWNLOADS,
+        "resume all should start at most {MAX_ACTIVE_DOWNLOADS} workers, got {}",
+        h.app.download_stop.len()
+    );
+
+    // Process progress events: the UI stays responsive and bounded.
+    h.pump(120);
+    let _ = h.render(80, 24);
+    assert!(h.app.download_stop.len() <= MAX_ACTIVE_DOWNLOADS);
+
+    // Pause-all button (mouse click on the action row, no keyboard).
+    let pause_ord = h
+        .app
+        .downloads_rows()
+        .iter()
+        .filter(|r| r.is_selectable())
+        .position(|r| matches!(&r.kind, RowKind::Download(id) if id == "pause_all"))
+        .expect("pause all row");
+    let _ = h.render(80, 24);
+    let rect = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PageRow(pause_ord))
+        .map(|r| r.rect)
+        .expect("pause all hit region");
+    h.app.update(Msg::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x + 1,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(h.app.download_stop.len(), 0, "pause-all button must stop active workers");
+    assert!(
+        h.app.downloads.iter().all(|d| !matches!(d.status, DownloadStatus::Queued | DownloadStatus::Running)),
+        "pause-all button must pause queued/running tasks"
+    );
+    h.pump(60);
+
+    // Resume-all button (mouse click on the action row).
+    let resume_ord = h
+        .app
+        .downloads_rows()
+        .iter()
+        .filter(|r| r.is_selectable())
+        .position(|r| matches!(&r.kind, RowKind::Download(id) if id == "resume_all"))
+        .expect("resume all row");
+    let _ = h.render(80, 24);
+    let rect = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PageRow(resume_ord))
+        .map(|r| r.rect)
+        .expect("resume all hit region");
+    h.app.update(Msg::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x + 1,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert!(
+        h.app.download_stop.len() >= 1 && h.app.download_stop.len() <= MAX_ACTIVE_DOWNLOADS,
+        "resume-all button must start bounded workers, got {}",
+        h.app.download_stop.len()
+    );
+
+    // Clean up active workers so the test does not leave threads running.
+    h.key(KeyCode::Char('p'));
+    h.pump(60);
 }
 
 // ---------------------------------------------------------------------------
@@ -2629,6 +2764,15 @@ fn playlist_multi_select_edit_mode_keyboard_mouse_hints_and_confirm_remove() {
     let _ = h.render(80, 24);
     assert!(!h.app.selection.active);
 
+    // Ctrl+Enter enters selection mode and toggles the cursor row once; Esc exits.
+    h.key_mod(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert!(h.app.selection.active);
+    assert_eq!(h.app.selection_count(), 1);
+    assert!(h.app.selection.is_selected("s01"));
+    h.key(KeyCode::Esc);
+    assert!(!h.app.selection.active);
+    let _ = h.render(80, 24);
+
     // Ctrl+Down enters selection mode and selects the starting row + target row.
     h.key_mod(KeyCode::Down, KeyModifiers::CONTROL);
     assert!(h.app.selection.active);
@@ -2638,19 +2782,19 @@ fn playlist_multi_select_edit_mode_keyboard_mouse_hints_and_confirm_remove() {
     assert!(s.contains("选择模式"), "selection header should be visible:\n{s}");
     assert!(s.contains("[x]") && s.contains("[ ]"), "rows should show checked/unchecked boxes:\n{s}");
     let hint = bottom_hint(&s);
-    for needle in ["Ctrl", "Ctrl+A", "X/D/M", "移除", "下载", "加歌单", "Esc", "退出"] {
+    for needle in ["点击/Enter", "勾选", "Ctrl+A", "全选", "X/D/M", "移除", "下载", "加歌单", "Esc", "退出"] {
         assert!(hint.contains(needle), "selection hint missing {needle:?}: {hint}");
     }
-    assert!(!hint.contains("Shift"), "selection hints must use Ctrl, not Shift: {hint}");
+    assert!(!hint.contains("Shift"), "selection hints must not use Shift: {hint}");
     assert!(!hint.contains("F2 导航"), "selection hint bar should use the badge space for edit keys: {hint}");
 
     // Ctrl+J adds the next row.
     h.key_mod(KeyCode::Char('j'), KeyModifiers::CONTROL);
     assert_eq!(h.app.selection_count(), 3);
 
-    // Clicking the checkbox toggles a row; Ctrl+click anywhere on a row also
-    // toggles it. A plain click while editing only moves the cursor and never
-    // starts playback.
+    // Once in selection mode, plain mouse clicks toggle directly without Ctrl:
+    // click on the row title toggles s02 off, clicking the [ ] checkbox toggles
+    // it back on, and Enter toggles the cursor row (no playback starts).
     let _ = h.render(80, 24);
     let row_rect = h
         .app
@@ -2665,27 +2809,36 @@ fn playlist_multi_select_edit_mode_keyboard_mouse_hints_and_confirm_remove() {
         row: row_rect.y,
         modifiers: KeyModifiers::NONE,
     }));
-    assert_eq!(h.app.selection_count(), 3, "plain click outside the checkbox should not toggle selection");
-    assert!(h.app.player.current.is_none(), "plain click in edit mode should not start playback");
-    // Checkbox click (no modifier) toggles s02 off.
+    assert_eq!(h.app.selection_count(), 2, "plain click in selection mode should toggle the row");
+    assert!(h.app.selection.is_selected("s01") && !h.app.selection.is_selected("s02") && h.app.selection.is_selected("s03"));
+    assert!(h.app.player.current.is_none(), "clicking in selection mode should not start playback");
+    // Clicking the checkbox without any modifier toggles s02 back on.
     h.app.update(Msg::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: row_rect.x + 3,
         row: row_rect.y,
         modifiers: KeyModifiers::NONE,
     }));
-    assert_eq!(h.app.selection_count(), 2);
-    assert!(h.app.selection.is_selected("s01") && !h.app.selection.is_selected("s02") && h.app.selection.is_selected("s03"));
+    assert_eq!(h.app.selection_count(), 3);
+    assert!(h.app.selection.is_selected("s02"));
 
-    // Ctrl+click anywhere on the row toggles s02 back on.
+    // Enter directly toggles the row under the cursor.
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.selection_count(), 2);
+    assert!(!h.app.selection.is_selected("s02"));
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.selection_count(), 3);
+    assert!(h.app.selection.is_selected("s02"));
+
+    // Ctrl+click still works as a toggle once inside selection mode.
     h.app.update(Msg::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: row_rect.x + 20,
         row: row_rect.y,
         modifiers: KeyModifiers::CONTROL,
     }));
-    assert_eq!(h.app.selection_count(), 3);
-    assert!(h.app.selection.is_selected("s02"));
+    assert_eq!(h.app.selection_count(), 2);
+    assert!(!h.app.selection.is_selected("s02"));
 
     // Ctrl+A selects everything.
     h.key_mod(KeyCode::Char('a'), KeyModifiers::CONTROL);

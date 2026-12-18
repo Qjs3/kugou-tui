@@ -236,7 +236,7 @@ impl App {
         if self.selection.active && !self.library.favorites.is_empty() {
             let n = self.library.favorites.iter().filter(|id| self.selection.is_selected(id)).count();
             rows.push(PageRow::header(format!(
-                "选择模式 · 已选 {n}/{} 首 · Ctrl+点击/↑↓ 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出",
+                "选择模式 · 已选 {n}/{} 首 · 点击/Enter 勾选 · ↑↓ 移动 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出",
                 self.library.favorites.len()
             )));
         }
@@ -280,10 +280,10 @@ impl App {
         ];
         if self.selection.active {
             rows.push(PageRow::header(format!("选择模式 · 已选 {selected_n}/{} 首", p.song_ids.len())));
-            rows.push(PageRow::header("Ctrl+点击/↑↓ 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出"));
+            rows.push(PageRow::header("点击/Enter 勾选/取消 · ↑↓ 移动 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出"));
         } else {
             rows.push(PageRow::header(format!(
-                "标签：{} · {} 首{}   [e 编辑 · x 删除 · p 置顶 · Del 移出歌曲 · Ctrl 多选]",
+                "标签：{} · {} 首{}   [e 编辑 · x 删除 · p 置顶 · Del 移出歌曲 · Ctrl+点击/Enter 多选]",
                 if p.tags.is_empty() { "无".into() } else { p.tags.join(" / ") },
                 p.song_ids.len(),
                 if p.is_editable() { "" } else { " · 精选歌单（只读）" }
@@ -376,16 +376,38 @@ impl App {
             .current_song_id()
             .and_then(|id| self.songs.get(id).map(|s| s.title.clone()))
             .unwrap_or_else(|| "当前未在播放（会下载主内容区选中的歌曲）".into());
+        let resumable = self
+            .downloads
+            .iter()
+            .filter(|d| matches!(d.status, DownloadStatus::Paused | DownloadStatus::Cancelled | DownloadStatus::Failed))
+            .count();
+        let active = self
+            .downloads
+            .iter()
+            .filter(|d| matches!(d.status, DownloadStatus::Queued | DownloadStatus::Running))
+            .count();
         rows.push(PageRow::selectable(
             RowKind::Download("current".into()),
             "＋ 下载当前目标歌曲（Shift+D）",
             format!("目标：{} · 音质：{} · Mock 为本地复制，远程流走 Range 断点续传", target_title, self.player.quality.label()),
             "开始下载".to_string(),
         ));
+        rows.push(PageRow::selectable(
+            RowKind::Download("resume_all".into()),
+            "▶ 继续全部任务（R）",
+            format!("继续所有已暂停 / 已取消 / 失败的任务 · 当前可继续 {resumable} 项；同时最多并行 {MAX_ACTIVE_DOWNLOADS} 个下载"),
+            "继续全部".to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Download("pause_all".into()),
+            "⏸ 暂停全部任务（P）",
+            format!("暂停所有排队中 / 下载中的任务（保留 .part 已下载进度）· 当前进行中 {active} 项"),
+            "暂停全部".to_string(),
+        ));
         if self.downloads.is_empty() {
             rows.push(PageRow::header("暂无下载任务 · 在任意页面选中歌曲按 Shift+D，或在上方选择下载当前歌曲"));
         } else {
-            rows.push(PageRow::header("下载任务（Enter：播放/恢复/重试 · C：暂停/继续 · X/Delete：删除任务与文件）"));
+            rows.push(PageRow::header("下载任务（R：继续全部 · P：暂停全部 · Enter：播放/恢复/重试 · C：暂停/继续 · X/Delete：删除）"));
             for t in &self.downloads {
                 let title = self.songs.get(&t.song_id).map(|s| s.title.clone()).unwrap_or_else(|| t.song_id.clone());
                 let total = t.bytes_total.filter(|v| *v > 0);
@@ -1171,15 +1193,20 @@ impl App {
                 true
             }
             RowKind::Download(id) => {
-                if id == "current" {
-                    self.download_target();
-                } else if let Some(task) = self.downloads.iter().find(|d| d.id == id).cloned() {
-                    if task.status == DownloadStatus::Done {
-                        self.play_downloaded(&id);
-                    } else if matches!(task.status, DownloadStatus::Queued | DownloadStatus::Running) {
-                        self.toast("正在下载中，请稍候…（C 可暂停，X 可删除）", false);
-                    } else {
-                        self.retry_download(&id);
+                match id.as_str() {
+                    "current" => self.download_target(),
+                    "resume_all" => self.resume_all_downloads(),
+                    "pause_all" => self.pause_all_downloads(),
+                    _ => {
+                        if let Some(task) = self.downloads.iter().find(|d| d.id == id).cloned() {
+                            if task.status == DownloadStatus::Done {
+                                self.play_downloaded(&id);
+                            } else if matches!(task.status, DownloadStatus::Queued | DownloadStatus::Running) {
+                                self.toast("正在下载中，请稍候…（C 可暂停，X 可删除）", false);
+                            } else {
+                                self.retry_download(&id);
+                            }
+                        }
                     }
                 }
                 false
