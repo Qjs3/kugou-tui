@@ -140,7 +140,7 @@ impl App {
             rows.push(PageRow::header("按 / 搜索线上歌曲：输入歌名 / 歌手 / 专辑关键词，Enter 搜索，再 Enter 播放"));
             rows.push(PageRow::header("登录：按 0 直接显示酷狗登录二维码 → 打开酷狗 App 扫一扫并确认（或 9 进入账号页）"));
             rows.push(PageRow::header("提示：VIP / 付费歌曲需要登录并具备相应权益；每日 VIP 可在账号页领取"));
-            rows.push(PageRow::header("社区（C）、分类浏览（B）等本地页面仍可使用；在线歌单/榜单接口可按需扩展"));
+            rows.push(PageRow::header("已自动同步酷狗云端「我喜欢」与自建歌单；在线专辑/歌手/榜单接口可按需扩展"));
             return rows;
         }
         rows.push(PageRow::header("推荐歌单"));
@@ -749,14 +749,14 @@ impl App {
         ));
         rows.push(PageRow::selectable(
             RowKind::Account("login_sms".into()),
-            "手机号验证码登录",
-            "打开登录弹层并直达短信登录：手机号 + 演示验证码 123456",
+            if real { "手机号验证码登录（暂未启用）" } else { "手机号验证码登录" },
+            if real { "真实酷狗短信登录暂未启用，请使用酷狗 App 扫码登录" } else { "打开登录弹层并直达短信登录：手机号 + 演示验证码 123456" },
             "→".to_string(),
         ));
         rows.push(PageRow::selectable(
             RowKind::Account("login_email".into()),
-            "邮箱登录",
-            "打开登录弹层并直达邮箱 + 密码登录（至少 4 位密码）",
+            if real { "邮箱登录（暂未启用）" } else { "邮箱登录" },
+            if real { "真实酷狗邮箱登录暂未启用，请使用酷狗 App 扫码登录" } else { "打开登录弹层并直达邮箱 + 密码登录（至少 4 位密码）" },
             "→".to_string(),
         ));
         rows.push(PageRow::header("社交与云同步（P2）"));
@@ -771,11 +771,38 @@ impl App {
             .and_then(|t| chrono::Local.timestamp_opt(t, 0).single())
             .map(|d| d.format("%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "尚未同步".into());
+        let custom_remote = std::env::var("KGM_SYNC_URL").ok().map(|s| !s.trim().is_empty()).unwrap_or(false);
+        let cloud = real && !custom_remote;
+        let sync_title = if cloud {
+            if self.cloud_syncing { "☁ 酷狗云端同步（正在同步…）" } else { "☁ 酷狗云端同步（我喜欢 + 歌单）" }
+        } else if custom_remote {
+            "☁ 云同步（HTTP 远端端点双向合并）"
+        } else {
+            "☁ 云同步（本地共享目录双向合并）"
+        };
+        let sync_detail = if cloud {
+            if self.vip_identity().is_some() {
+                format!(
+                    "与酷狗账号云端双向同步「我喜欢」和自建歌单 · 上次：{}{}",
+                    last_sync,
+                    self.last_sync_msg.as_ref().map(|m| format!(" · {m}")).unwrap_or_default()
+                )
+            } else {
+                "未登录酷狗：按 0 扫码登录后即可与云端同步歌单和喜欢的音乐".to_string()
+            }
+        } else {
+            let target = if custom_remote {
+                std::env::var("KGM_SYNC_URL").unwrap_or_default()
+            } else {
+                self.paths.data_dir.join("sync").join("kgm_sync.json").display().to_string()
+            };
+            format!("{} · 上次：{}{}", target, last_sync, self.last_sync_msg.as_ref().map(|m| format!(" · {m}")).unwrap_or_default())
+        };
         rows.push(PageRow::selectable(
             RowKind::Account("sync".into()),
-            "☁ 云同步（本地共享目录双向合并）",
-            format!("{} · 上次：{}{}", self.paths.data_dir.join("sync").join("kgm_sync.json").display(), last_sync, self.last_sync_msg.as_ref().map(|m| format!(" · {m}")).unwrap_or_default()),
-            "Enter 同步".to_string(),
+            sync_title,
+            sync_detail,
+            if self.cloud_syncing { "同步中…".to_string() } else { "Enter 同步".to_string() },
         ));
         rows
     }

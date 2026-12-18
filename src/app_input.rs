@@ -895,13 +895,8 @@ impl App {
         let state = self.current_list_state();
         let Some(row_idx) = selected_row_index(&rows, state.sel) else { return };
         let RowKind::Song(song_id) = rows[row_idx].kind.clone() else { return };
-        match self.library.toggle_favorite(&song_id, self.store.as_ref()) {
-            Ok(_) => {
-                self.toast("已取消收藏", false);
-                self.clamp_current_selection();
-            }
-            Err(e) => self.toast(e, true),
-        }
+        self.toggle_favorite_of(&song_id);
+        self.clamp_current_selection();
     }
 
     fn playlist_remove_selected_song(&mut self) {
@@ -914,9 +909,11 @@ impl App {
         let state = self.current_list_state();
         let Some(row_idx) = selected_row_index(&rows, state.sel) else { return };
         let RowKind::Song(song_id) = rows[row_idx].kind.clone() else { return };
+        let title = self.songs.get(&song_id).map(|s| s.title.clone()).unwrap_or_else(|| song_id.clone());
         match self.library.remove_from_playlist(&pid, &song_id, self.store.as_ref()) {
             Ok(()) => {
                 self.toast("已从歌单移出", false);
+                self.cloud_song_removed_from_playlist(&pid, &song_id, &title);
                 self.clamp_current_selection();
             }
             Err(e) => self.toast(e, true),
@@ -1427,9 +1424,13 @@ impl App {
         match action {
             ConfirmAction::DeletePlaylist(id) => {
                 if let Some(p) = self.library.find_playlist(&id).cloned() {
+                    let cloud_ref = self.cloud_state.playlists.get(&id).cloned();
                     match self.library.delete_playlist(&id, self.store.as_ref()) {
                         Ok(()) => {
                             self.toast(format!("已删除歌单「{}」", p.name), false);
+                            if let Some(ref_) = cloud_ref {
+                                self.cloud_playlist_deleted(&id, ref_, &p.name);
+                            }
                             if self.route == Route::Playlist(id) {
                                 self.route = Route::Home;
                                 self.back.clear();
@@ -1486,6 +1487,7 @@ impl App {
                     self.overlay = None;
                     let msg = if state.then_add_song.is_some() { "已创建歌单并加入歌曲" } else { "歌单已创建" };
                     self.toast(msg, false);
+                    self.cloud_playlist_created(&id);
                     self.sidebar_clamp();
                     self.navigate(Route::Playlist(id));
                 }
@@ -1510,12 +1512,19 @@ impl App {
         let mut added = 0usize;
         let mut existed = 0usize;
         let mut errors = Vec::new();
+        let mut added_ids: Vec<String> = Vec::new();
         for id in ids {
             match self.library.add_to_playlist(&id, &state.song_id, self.store.as_ref()) {
-                Ok(true) => added += 1,
+                Ok(true) => {
+                    added += 1;
+                    added_ids.push(id);
+                }
                 Ok(false) => existed += 1,
                 Err(e) => errors.push(e),
             }
+        }
+        for id in &added_ids {
+            self.cloud_song_added_to_playlist(id, &state.song_id);
         }
         if errors.is_empty() {
             self.overlay = None;
@@ -1533,10 +1542,6 @@ impl App {
             self.toast(errors.join("；"), true);
         }
     }
-
-    // -----------------------------------------------------------------------
-    // Mouse
-    // -----------------------------------------------------------------------
 
     pub fn on_mouse(&mut self, ev: MouseEvent) {
         // Pointer motion only updates hover state; redraw only when the hovered

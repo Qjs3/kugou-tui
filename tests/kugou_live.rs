@@ -72,3 +72,121 @@ fn live_qr_ticket_creation_and_waiting_poll() {
     // Also verify helper constructor used by the app compiles.
     let _ = QrTicket { ticket: ticket.ticket.clone(), url: ticket.url.clone(), matrix: None };
 }
+
+#[test]
+#[ignore]
+fn live_cloud_pull_liked_and_playlists() {
+    // Read-only: requires a real session file (KUGOU_SESSION_FILE or default data dir).
+    let path = std::env::var("KUGOU_SESSION_FILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+                .join(".local/share/kugou-tui/kugou_session.json")
+        });
+    let Some(session) = KugouSession::load(&path).expect("load session") else {
+        println!("no kugou session at {} — skipped", path.display());
+        return;
+    };
+    if !session.is_logged_in() {
+        println!("session not logged in — skipped");
+        return;
+    }
+    use kugou_tui::library::Library;
+    use kugou_tui::providers::kugou::cloud::{sync_cloud, CloudSyncState};
+    use std::collections::HashMap;
+    let library = Library::default();
+    let songs = HashMap::new();
+    let state = CloudSyncState::default();
+    let outcome = sync_cloud(&session, &library, &songs, &state, 1_800_000_000).expect("cloud sync");
+    println!("cloud summary: {}", outcome.summary);
+    println!(
+        "favorites={} playlists={} songs={} state_maps={}",
+        outcome.favorites.len(),
+        outcome.playlists.len(),
+        outcome.songs.len(),
+        outcome.state.playlists.len()
+    );
+    for p in outcome.playlists.iter().take(8) {
+        println!("  playlist: id={} name={} origin={} songs={}", p.id, p.name, p.origin, p.song_ids.len());
+    }
+    for f in outcome.favorites.iter().take(3) {
+        let s = outcome.songs.iter().find(|s| &s.id == f);
+        println!("  fav: {f} -> {:?}", s.map(|x| (&x.title, x.duration_ms, &x.display_artists)));
+    }
+    // Everything in the test account's library is pulled; this must never be empty.
+    assert!(!outcome.favorites.is_empty() || !outcome.playlists.is_empty());
+}
+
+#[test]
+#[ignore]
+fn live_cloud_create_add_remove_delete_roundtrip() {
+    let path = std::env::var("KUGOU_SESSION_FILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+                .join(".local/share/kugou-tui/kugou_session.json")
+        });
+    let Some(session) = KugouSession::load(&path).expect("load session") else {
+        println!("no kugou session — skipped");
+        return;
+    };
+    if !session.is_logged_in() {
+        return;
+    }
+    use kugou_tui::providers::kugou::cloud::{CloudAddSong, KugouCloudApi};
+    use std::collections::HashSet;
+    let api = KugouCloudApi::new(session);
+    // Clean leftovers from earlier failed runs.
+    for p in api.user_playlists().expect("list before").into_iter().filter(|p| p.name.starts_with("kgm-selftest")) {
+        let _ = api.delete_playlist(&p.listid);
+        println!("cleaned leftover {} {}", p.listid, p.name);
+    }
+    let before: HashSet<String> = api.user_playlists().expect("list before").into_iter().map(|p| p.listid).collect();
+    let name = format!("kgm-selftest-{}", std::process::id());
+    let created = api.create_playlist(&name, &before).expect("create temp playlist");
+    println!("created listid={} name={}", created.listid, created.name);
+    assert_eq!(created.name, name);
+    let song = CloudAddSong {
+        name: "小苹果".into(),
+        hash: "37A44E655AF023BB08E01384025E62B4".into(),
+        album_id: "0".into(),
+        mixsongid: "44032870".into(),
+    };
+    let add_resp = api.add_songs(&created.listid, &[song]).expect("add song");
+    println!("add resp: {}", serde_json::to_string(&add_resp).unwrap_or_default().chars().take(700).collect::<String>());
+    // Cloud read endpoints can be eventually consistent; poll briefly.
+    let mut track = None;
+    for _ in 0..12 {
+        let tracks = api.tracks(&created.global_id).expect("tracks after add");
+        if let Some(t) = tracks.iter().find(|t| t.hash.eq_ignore_ascii_case("37A44E655AF023BB08E01384025E62B4")) {
+            track = Some(t.clone());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    let track = track.expect("added track found");
+    println!("track fileid={} title={}", track.fileid, track.title);
+    api.remove_tracks(&created.listid, &[track.fileid.clone()]).expect("remove track");
+    let mut removed = false;
+    for _ in 0..12 {
+        let tracks2 = api.tracks(&created.global_id).expect("tracks after remove");
+        if tracks2.iter().all(|t| !t.hash.eq_ignore_ascii_case("37A44E655AF023BB08E01384025E62B4")) {
+            removed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    assert!(removed, "track still present after remove");
+    api.delete_playlist(&created.listid).expect("delete temp playlist");
+    let mut gone = false;
+    for _ in 0..12 {
+        let after = api.user_playlists().expect("list after");
+        if after.iter().all(|p| p.listid != created.listid) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    assert!(gone, "temp playlist still present");
+    println!("delete ok; temp playlist cleaned up");
+}

@@ -29,6 +29,8 @@ pub struct KgRequest {
     pub path: String,
     pub params: BTreeMap<String, String>,
     pub body: Option<Value>,
+    /// Raw string body (used by a few endpoints such as playlist deletion).
+    pub raw_body: Option<String>,
     pub sig: SigType,
     pub router: Option<String>,
     pub base_url: Option<String>,
@@ -44,6 +46,7 @@ impl KgRequest {
             path: path.into(),
             params: BTreeMap::new(),
             body: None,
+            raw_body: None,
             sig: SigType::Default,
             router: None,
             base_url: None,
@@ -57,6 +60,11 @@ impl KgRequest {
         r.method = "POST";
         r.body = Some(body);
         r
+    }
+    pub fn raw_body(mut self, raw: impl Into<String>) -> Self {
+        self.method = "POST";
+        self.raw_body = Some(raw.into());
+        self
     }
     pub fn param(mut self, k: impl Into<String>, v: impl Into<String>) -> Self {
         self.params.insert(k.into(), v.into());
@@ -108,6 +116,26 @@ impl KugouClient {
     /// Business failures (status != 1) are returned as `Ok(root)` so callers
     /// can inspect `status` / `error_code`; only transport / parse errors are `Err`.
     pub fn send(&self, session: &KugouSession, req: &KgRequest) -> Result<Value, String> {
+        let bytes = self.execute_bytes(session, req)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let root: Value = serde_json::from_str(&text).map_err(|e| {
+            format!("响应不是合法 JSON: {e}（{}）", text.chars().take(120).collect::<String>())
+        })?;
+        Ok(promote_data(root))
+    }
+
+    /// Like [`Self::send`] but returns the undecoded response bytes (some
+    /// endpoints, e.g. playlist deletion, return AES-encrypted binary data).
+    pub fn send_raw_bytes(&self, session: &KugouSession, req: &KgRequest) -> Result<Vec<u8>, String> {
+        self.execute_bytes(session, req)
+    }
+
+    pub fn send_raw(&self, session: &KugouSession, req: &KgRequest) -> Result<String, String> {
+        let bytes = self.execute_bytes(session, req)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn execute_bytes(&self, session: &KugouSession, req: &KgRequest) -> Result<Vec<u8>, String> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).to_string();
         let dfid = req.dfid_override.clone().unwrap_or_else(|| {
             if session.dfid.trim().is_empty() { "-".into() } else { session.dfid.clone() }
@@ -137,7 +165,11 @@ impl KugouClient {
                 merged.insert("key".into(), calc_v5_key(&hash, &pu, &pm));
             }
         }
-        let body_str = req.body.as_ref().map(|b| serde_json::to_string(b).unwrap_or_default()).unwrap_or_default();
+        let body_str = if let Some(raw) = &req.raw_body {
+            raw.clone()
+        } else {
+            req.body.as_ref().map(|b| serde_json::to_string(b).unwrap_or_default()).unwrap_or_default()
+        };
         let signature = match req.sig {
             SigType::Web => calc_web_signature(&merged),
             SigType::Default | SigType::V5 => calc_signature(&merged, &body_str),
@@ -179,7 +211,7 @@ impl KugouClient {
         };
         let result = if req.method.eq_ignore_ascii_case("POST") {
             let r = call(self.agent.post(&url)).set("Content-Type", "application/json");
-            if body_str.is_empty() { r.call() } else { r.send_string(&body_str) }
+            if body_str.is_empty() && req.raw_body.is_none() { r.call() } else { r.send_string(&body_str) }
         } else {
             call(self.agent.get(&url)).call()
         };
@@ -191,11 +223,11 @@ impl KugouClient {
             }
             Err(e) => return Err(format!("网络请求失败: {e}")),
         };
-        let text = resp.into_string().map_err(|e| format!("读取响应失败: {e}"))?;
-        let root: Value = serde_json::from_str(&text).map_err(|e| {
-            format!("响应不是合法 JSON: {e}（{}）", text.chars().take(120).collect::<String>())
-        })?;
-        Ok(promote_data(root))
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        let mut reader = resp.into_reader();
+        reader.read_to_end(&mut bytes).map_err(|e| format!("读取响应失败: {e}"))?;
+        Ok(bytes)
     }
 }
 

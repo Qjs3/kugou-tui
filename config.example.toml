@@ -7,7 +7,7 @@ version = 2
 # 窄屏（80–109 列）在 4 列图标轨 / 0 列间切换。Ctrl+B 也可切换。
 sidebar_collapsed = false
 # 封面协议：auto（Kitty 优先，否则半块→首字母色块）| kitty | halfblock | tile | ascii | off
-cover_protocol = "auto"
+cover_protocol = "auto"     # auto=Unicode 半块真实封面；kitty=Kitty 像素图（需终端支持）
 # 主题：midnight（固定高对比暗色）| cover（跟随封面，由 follow_cover_theme 控制）
 theme = "midnight"
 # 跟随封面动态取色：量化封面主色 → 亮度拟合 → WCAG AA 对比度校验（≥ 4.5:1）

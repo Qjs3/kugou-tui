@@ -217,3 +217,33 @@ volume = 55
     // v3 is still rejected as newer than supported.
     assert!(Config::from_toml_str("version = 3\n").is_err());
 }
+
+#[test]
+fn sqlite_song_metadata_roundtrip_and_upsert() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStorage::open(&dir.path().join("db.sqlite")).unwrap();
+    let mut song = Song {
+        id: "37a44e655af023bb08e01384025e62b4".into(),
+        title: "小苹果".into(),
+        duration_ms: 180_000,
+        cover: Some("http://example.com/cover.jpg".into()),
+        source: "kugou".into(),
+        display_artists: vec!["筷子兄弟".into()],
+        display_album: Some("老男孩之猛龙过江".into()),
+        album_id: Some("564227".into()),
+        album_audio_id: Some("44032870".into()),
+        ..Default::default()
+    };
+    store.save_songs(std::slice::from_ref(&song)).unwrap();
+    let loaded = store.load_songs();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].title, "小苹果");
+    assert_eq!(loaded[0].album_audio_id.as_deref(), Some("44032870"));
+    assert_eq!(loaded[0].display_artists, vec!["筷子兄弟".to_string()]);
+    // Upsert updates the existing row instead of duplicating.
+    song.title = "小苹果 (Live)".into();
+    store.save_songs(&[song]).unwrap();
+    let loaded2 = store.load_songs();
+    assert_eq!(loaded2.len(), 1);
+    assert_eq!(loaded2[0].title, "小苹果 (Live)");
+}

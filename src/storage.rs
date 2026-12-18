@@ -324,6 +324,45 @@ impl SqliteStorage {
 }
 
 impl SqliteStorage {
+    /// Load persisted song metadata (online search/cloud songs survive restarts).
+    pub fn load_songs(&self) -> Vec<Song> {
+        let Ok(conn) = self.conn.lock() else { return vec![] };
+        let mut out = Vec::new();
+        let Ok(mut stmt) = conn.prepare("SELECT payload FROM songs") else { return out };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else { return out };
+        for payload in rows.flatten() {
+            if let Ok(song) = serde_json::from_str::<Song>(&payload) {
+                out.push(song);
+            }
+        }
+        out
+    }
+
+    /// Upsert song metadata rows in a single transaction.
+    pub fn save_songs(&self, songs: &[Song]) -> Result<(), String> {
+        if songs.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let tx = conn.transaction().map_err(err)?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO songs(id, payload, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
+                )
+                .map_err(err)?;
+            let now = now_ts();
+            for song in songs {
+                let payload = serde_json::to_string(song).map_err(|e| e.to_string())?;
+                stmt.execute(params![song.id, payload, now]).map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)
+    }
+}
+
+impl SqliteStorage {
     pub fn load_downloads(&self) -> Vec<DownloadTask> {
         let Ok(conn) = self.conn.lock() else { return vec![] };
         let mut out = Vec::new();

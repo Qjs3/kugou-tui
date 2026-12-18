@@ -68,6 +68,12 @@ pub fn calc_web_signature(params: &BTreeMap<String, String>) -> String {
     md5_str(&buf)
 }
 
+/// Inline helper key used by login-ish / raw APIs (playlist delete, cloud list):
+/// `md5(appid + LITE_SALT + clientver + clienttime)`.
+pub fn calc_login_key(clienttime: i64) -> String {
+    md5_str(&format!("{APP_ID}{LITE_SALT}{CLIENT_VER}{clienttime}"))
+}
+
 /// Extra `key` parameter for V5 play-URL requests:
 /// `md5(hash + V5KeySalt + AppId + mid + userid)`.
 pub fn calc_v5_key(hash: &str, userid: &str, mid: &str) -> String {

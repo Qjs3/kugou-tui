@@ -7,6 +7,8 @@
 
 pub mod auth;
 pub mod client;
+pub mod cloud;
+pub mod crypto;
 pub mod provider;
 pub mod session;
 pub mod signer;
@@ -14,6 +16,7 @@ pub mod vip;
 
 pub use auth::KugouAuthBackend;
 pub use client::{KgRequest, KugouClient, SigType};
+pub use cloud::{CloudListRef, CloudSyncOutcome, CloudSyncState, KugouCloudApi};
 pub use provider::KugouProvider;
 pub use session::KugouSession;
 pub use vip::KugouVipApi;

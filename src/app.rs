@@ -21,6 +21,7 @@ use crate::download::{part_path, run_download, DownloadEvent};
 use crate::library::Library;
 use crate::lyrics::{parse_lyrics, LyricDoc};
 use crate::player::{Player, PlayerEffect};
+use crate::providers::kugou::cloud::{self, CloudListRef, CloudOpOutcome, CloudSyncOutcome, CloudSyncState};
 use crate::providers::kugou::{KugouAuthBackend, KugouSession, KugouVipApi};
 use crate::providers::MusicProvider;
 use crate::storage::{now_ts, LibraryStore, SqliteStorage};
@@ -51,6 +52,8 @@ pub enum Msg {
     Download(DownloadEvent),
     QrPolled(Result<QrPoll, String>),
     VipDone { identity: String, today: String, result: VipClaimResult, mock_records: Option<Vec<VipRecord>> },
+    CloudSyncDone(Result<CloudSyncOutcome, String>),
+    CloudOpDone(CloudOpOutcome),
 }
 
 // ---------------------------------------------------------------------------
@@ -565,6 +568,9 @@ pub struct App {
     pub browse_sort: BrowseSort,
     pub qr_polling: bool,
     pub last_qr_poll: Instant,
+    pub cloud_state: CloudSyncState,
+    pub cloud_syncing: bool,
+    pub cloud_auto_sync_done: bool,
 
     // navigation / focus
     pub route: Route,
@@ -654,6 +660,11 @@ impl App {
         for s in &songs_all {
             songs.insert(s.id.clone(), s.clone());
         }
+        // Persisted online song metadata (search results / cloud sync) survives restarts.
+        let persisted_songs = store.load_songs();
+        for s in persisted_songs {
+            songs.entry(s.id.clone()).or_insert(s);
+        }
         let artists = provider.all_artists().into_iter().map(|a| (a.id.clone(), a)).collect();
         let albums = provider.all_albums().into_iter().map(|a| (a.id.clone(), a)).collect();
         let mock_playlists = provider.all_playlists();
@@ -704,6 +715,7 @@ impl App {
             auth = AuthState::default();
         }
         let last_sync_at: Option<i64> = store.get_meta("last_sync_at").ok().flatten().and_then(|s| s.parse().ok());
+        let last_sync_msg: Option<String> = store.get_meta("last_sync_msg").ok().flatten();
 
         // VIP state
         let vip_persisted = store.load_vip_persisted();
@@ -722,6 +734,19 @@ impl App {
         } else {
             None
         };
+        let mut cloud_state: CloudSyncState = store
+            .get_meta("kugou_cloud_sync")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let current_uid = kugou_session.as_ref().map(|s| s.userid.clone()).unwrap_or_default();
+        if !cloud_state.userid.is_empty() && cloud_state.userid != current_uid {
+            cloud_state = CloudSyncState::default();
+        }
+        if cloud_state.userid.is_empty() && !current_uid.is_empty() {
+            cloud_state.userid = current_uid;
+        }
         let auth_backend: Arc<dyn AuthBackend> = if cfg.provider.kind == ProviderKind::Kugou {
             let sess_arc = Arc::new(std::sync::Mutex::new(kugou_session.clone().unwrap_or_default()));
             let path = paths.kugou_session_file(cfg.provider.kugou_session_file.as_deref());
@@ -758,11 +783,14 @@ impl App {
             social,
             pending_osc52: None,
             last_sync_at,
-            last_sync_msg: None,
+            last_sync_msg,
             browse_tag: None,
             browse_sort: BrowseSort::Default,
             qr_polling: false,
             last_qr_poll: Instant::now() - Duration::from_secs(5),
+            cloud_state,
+            cloud_syncing: false,
+            cloud_auto_sync_done: false,
             route: Route::Home,
             back: Vec::new(),
             forward: Vec::new(),
@@ -1232,6 +1260,8 @@ impl App {
             Msg::Download(ev) => self.on_download_event(ev),
             Msg::QrPolled(res) => self.on_qr_polled(res),
             Msg::VipDone { identity, today, result, mock_records } => self.on_vip_done(identity, today, result, mock_records),
+            Msg::CloudSyncDone(res) => self.on_cloud_sync_done(res),
+            Msg::CloudOpDone(out) => self.on_cloud_op_done(out),
         }
     }
 
@@ -1771,8 +1801,17 @@ impl App {
         }
         match result {
             Ok(res) => {
+                let mut online_batch: Vec<Song> = Vec::new();
                 for s in res.songs.iter().chain(res.lyrics.iter().map(|h| &h.song)) {
                     self.songs.entry(s.id.clone()).or_insert_with(|| s.clone());
+                    if self.cfg.provider.kind == ProviderKind::Kugou {
+                        online_batch.push(s.clone());
+                    }
+                }
+                if !online_batch.is_empty() {
+                    if let Err(e) = self.store.save_songs(&online_batch) {
+                        tracing::warn!("save online songs failed: {e}");
+                    }
                 }
                 for a in &res.artists {
                     self.artists.entry(a.id.clone()).or_insert_with(|| a.clone());
@@ -2030,6 +2069,15 @@ impl App {
         };
         if real_kugou {
             self.mock_logged_in = false;
+            let uid = self.kugou_session.as_ref().map(|s| s.userid.clone()).unwrap_or_default();
+            if !self.cloud_state.userid.is_empty() && self.cloud_state.userid != uid {
+                self.cloud_state = CloudSyncState::default();
+                self.cloud_state.userid = uid;
+                let _ = self.store.set_meta("kugou_cloud_sync", &serde_json::to_string(&self.cloud_state).unwrap_or_default());
+            } else {
+                self.cloud_state.userid = uid;
+            }
+            self.cloud_auto_sync_done = false;
         } else if self.cfg.provider.kind == ProviderKind::Mock {
             self.mock_logged_in = true;
         }
@@ -2048,6 +2096,9 @@ impl App {
             self.provider.set_kugou_session(&KugouSession::default());
             let path = self.paths.kugou_session_file(self.cfg.provider.kugou_session_file.as_deref());
             let _ = std::fs::remove_file(&path);
+            self.cloud_state = CloudSyncState::default();
+            self.cloud_auto_sync_done = true;
+            let _ = self.store.set_meta("kugou_cloud_sync", "");
         }
         self.auth = AuthState::default();
         self.mock_logged_in = false;
@@ -2389,6 +2440,13 @@ impl App {
     /// folder `<data_dir>/sync/kgm_sync.json`.
     pub fn sync_now(&mut self) {
         let remote_url = std::env::var("KGM_SYNC_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        // Online mode: use the real Kugou account cloud for playlists + liked
+        // songs (instead of the local shared folder). An explicit KGM_SYNC_URL
+        // still takes precedence for users who configured a custom endpoint.
+        if self.cfg.provider.kind == ProviderKind::Kugou && remote_url.is_none() {
+            self.start_cloud_sync(true);
+            return;
+        }
         let token = std::env::var("KGM_SYNC_TOKEN").unwrap_or_default();
         let sync_dir = self.paths.data_dir.join("sync");
         let file = sync_dir.join("kgm_sync.json");
@@ -2462,8 +2520,221 @@ impl App {
         self.last_sync_at = Some(now);
         self.last_sync_msg = Some(stats_text.clone());
         let _ = self.store.set_meta("last_sync_at", &now.to_string());
+        let _ = self.store.set_meta("last_sync_msg", &stats_text);
         self.clamp_current_selection();
         self.toast(format!("同步完成：{stats_text}（{target_label}）"), false);
+    }
+
+    // -----------------------------------------------------------------------
+    // Kugou cloud sync (playlists + liked songs)
+    // -----------------------------------------------------------------------
+
+    fn current_cloud_session(&self) -> Option<KugouSession> {
+        if self.cfg.provider.kind != ProviderKind::Kugou {
+            return None;
+        }
+        self.kugou_session.as_ref().filter(|s| s.is_logged_in()).cloned()
+    }
+
+    fn cloud_ops_enabled(&self) -> bool {
+        self.current_cloud_session().is_some()
+    }
+
+    fn save_cloud_state(&self) {
+        let json = serde_json::to_string(&self.cloud_state).unwrap_or_default();
+        let _ = self.store.set_meta("kugou_cloud_sync", &json);
+    }
+
+    pub fn start_cloud_sync(&mut self, announce: bool) {
+        if self.cloud_syncing {
+            if announce {
+                self.toast("正在与酷狗云端同步，请稍候…", false);
+            }
+            return;
+        }
+        let Some(session) = self.current_cloud_session() else {
+            if announce {
+                self.toast("请先按 0 扫码登录酷狗账号，再同步云端歌单和喜欢的音乐", true);
+            }
+            return;
+        };
+        self.cloud_syncing = true;
+        if announce {
+            self.toast("正在与酷狗云端同步歌单和喜欢的音乐…", false);
+        }
+        let library = self.library.clone();
+        let songs = self.songs.clone();
+        let state = self.cloud_state.clone();
+        let now = now_ts();
+        let tx = self.msg_tx.clone();
+        thread::spawn(move || {
+            let res = cloud::sync_cloud(&session, &library, &songs, &state, now);
+            let _ = tx.send(Msg::CloudSyncDone(res));
+        });
+    }
+
+    fn on_cloud_sync_done(&mut self, res: Result<CloudSyncOutcome, String>) {
+        self.cloud_syncing = false;
+        match res {
+            Err(e) => self.toast(format!("酷狗云端同步失败：{e}"), true),
+            Ok(out) => {
+                let save_result = (|| -> Result<(), String> {
+                    self.store.save_favorites(&out.favorites)?;
+                    self.store.save_playlists(&out.playlists)?;
+                    self.store.save_songs(&out.songs)?;
+                    Ok(())
+                })();
+                if let Err(e) = save_result {
+                    self.toast(format!("云端同步写入本机失败：{e}"), true);
+                    return;
+                }
+                self.library.favorites = out.favorites;
+                self.library.playlists = out.playlists;
+                for s in &out.songs {
+                    self.player.register_song(&s.id, s.duration_ms);
+                }
+                for s in out.songs {
+                    self.songs.insert(s.id.clone(), s);
+                }
+                self.cloud_state = out.state;
+                self.save_cloud_state();
+                self.last_sync_at = Some(out.now);
+                self.last_sync_msg = Some(out.summary.clone());
+                let _ = self.store.set_meta("last_sync_at", &out.now.to_string());
+                let _ = self.store.set_meta("last_sync_msg", &out.summary);
+                self.clamp_current_selection();
+                self.sidebar_clamp();
+                self.toast(out.summary, false);
+            }
+        }
+    }
+
+    fn spawn_cloud_op<F>(&mut self, f: F)
+    where
+        F: FnOnce() -> CloudOpOutcome + Send + 'static,
+    {
+        let tx = self.msg_tx.clone();
+        thread::spawn(move || {
+            let outcome = f();
+            let _ = tx.send(Msg::CloudOpDone(outcome));
+        });
+    }
+
+    fn on_cloud_op_done(&mut self, out: CloudOpOutcome) {
+        let mut changed = false;
+        if let Some((lid, ref_)) = out.map_playlist {
+            self.cloud_state.playlists.insert(lid, ref_);
+            changed = true;
+        }
+        if let Some(lid) = out.unmap_playlist {
+            self.cloud_state.playlists.remove(&lid);
+            self.cloud_state.playlist_fileids.remove(&lid);
+            changed = true;
+        }
+        for (hash, fileid) in out.liked_fileids {
+            self.cloud_state.liked_fileids.insert(hash, fileid);
+            changed = true;
+        }
+        if let Some((lid, fids)) = out.playlist_fileids {
+            let entry = self.cloud_state.playlist_fileids.entry(lid).or_default();
+            for (hash, fileid) in fids {
+                entry.insert(hash, fileid);
+            }
+            changed = true;
+        }
+        if let Some(hash) = out.removed_liked {
+            self.cloud_state.liked_fileids.remove(&hash);
+            changed = true;
+        }
+        if let Some((lid, hash)) = out.removed_from_playlist {
+            if let Some(m) = self.cloud_state.playlist_fileids.get_mut(&lid) {
+                m.remove(&hash);
+            }
+            changed = true;
+        }
+        if changed {
+            self.save_cloud_state();
+        }
+        if !out.message.is_empty() {
+            self.toast(out.message, out.is_error);
+        }
+    }
+
+    fn cloud_favorite_changed(&mut self, song_id: &str, now_fav: bool) {
+        if !self.cloud_ops_enabled() {
+            return;
+        }
+        let Some(session) = self.current_cloud_session() else { return };
+        let Some(song) = self.songs.get(song_id).cloned() else { return };
+        if !cloud::is_kugou_hash(&song.id) {
+            return;
+        }
+        let state = self.cloud_state.clone();
+        let add = cloud::CloudAddSong::from_song(&song);
+        self.spawn_cloud_op(move || {
+            if now_fav {
+                match add {
+                    Some(add) => cloud::op_add_liked(&session, add),
+                    None => CloudOpOutcome::default(),
+                }
+            } else {
+                cloud::op_remove_liked(&session, &state, &song.id)
+            }
+        });
+    }
+
+    pub fn cloud_playlist_created(&mut self, local_id: &str) {
+        if !self.cloud_ops_enabled() {
+            return;
+        }
+        let Some(session) = self.current_cloud_session() else { return };
+        let Some(playlist) = self.library.find_playlist(local_id).cloned() else { return };
+        let songs = self.songs.clone();
+        let state = self.cloud_state.clone();
+        let lid = local_id.to_string();
+        self.spawn_cloud_op(move || {
+            cloud::op_push_playlist(&session, &state, &lid, &playlist, &songs, None)
+        });
+    }
+
+    pub fn cloud_song_added_to_playlist(&mut self, local_id: &str, song_id: &str) {
+        if !self.cloud_ops_enabled() {
+            return;
+        }
+        let Some(session) = self.current_cloud_session() else { return };
+        let Some(playlist) = self.library.find_playlist(local_id).cloned() else { return };
+        let Some(song) = self.songs.get(song_id) else { return };
+        let Some(add) = cloud::CloudAddSong::from_song(song) else { return };
+        let songs = self.songs.clone();
+        let state = self.cloud_state.clone();
+        let lid = local_id.to_string();
+        self.spawn_cloud_op(move || {
+            cloud::op_push_playlist(&session, &state, &lid, &playlist, &songs, Some(add))
+        });
+    }
+
+    pub fn cloud_song_removed_from_playlist(&mut self, local_id: &str, song_id: &str, title: &str) {
+        if !self.cloud_ops_enabled() {
+            return;
+        }
+        let Some(session) = self.current_cloud_session() else { return };
+        let state = self.cloud_state.clone();
+        let lid = local_id.to_string();
+        let hash = song_id.to_string();
+        let title = title.to_string();
+        self.spawn_cloud_op(move || {
+            cloud::op_remove_from_playlist(&session, &state, &lid, &hash, &title)
+        });
+    }
+
+    pub fn cloud_playlist_deleted(&mut self, local_id: &str, ref_: CloudListRef, name: &str) {
+        if !self.cloud_ops_enabled() {
+            return;
+        }
+        let Some(session) = self.current_cloud_session() else { return };
+        let lid = local_id.to_string();
+        let name = name.to_string();
+        self.spawn_cloud_op(move || cloud::op_delete_playlist(&session, &lid, &ref_, &name));
     }
 
     // -----------------------------------------------------------------------
@@ -2472,6 +2743,15 @@ impl App {
 
     fn on_tick(&mut self) {
         self.tick_count += 1;
+
+        // Auto-pull Kugou cloud playlists + liked songs once after startup/login.
+        if self.cfg.provider.kind == ProviderKind::Kugou && !self.cloud_auto_sync_done {
+            self.cloud_auto_sync_done = true;
+            let custom_remote = std::env::var("KGM_SYNC_URL").ok().map(|s| !s.trim().is_empty()).unwrap_or(false);
+            if !custom_remote && self.current_cloud_session().is_some() {
+                self.start_cloud_sync(false);
+            }
+        }
 
         // toast expiry
         if let Some(t) = &self.toast {
@@ -2606,10 +2886,21 @@ impl App {
             self.toast("没有可收藏的歌曲", false);
             return;
         };
-        let title = self.songs.get(&song_id).map(|s| s.title.clone()).unwrap_or_else(|| song_id.clone());
-        match self.library.toggle_favorite(&song_id, self.store.as_ref()) {
-            Ok(true) => self.toast(format!("已收藏：{title}"), false),
-            Ok(false) => self.toast(format!("已取消收藏：{title}"), false),
+        self.toggle_favorite_of(&song_id);
+    }
+
+    /// Toggle favourite locally and mirror the change to the Kugou cloud
+    /// "我喜欢" playlist when an online account is logged in.
+    pub fn toggle_favorite_of(&mut self, song_id: &str) {
+        let title = self.songs.get(song_id).map(|s| s.title.clone()).unwrap_or_else(|| song_id.to_string());
+        match self.library.toggle_favorite(song_id, self.store.as_ref()) {
+            Ok(now_fav) => {
+                self.toast(
+                    if now_fav { format!("已收藏：{title}") } else { format!("已取消收藏：{title}") },
+                    false,
+                );
+                self.cloud_favorite_changed(song_id, now_fav);
+            }
             Err(e) => self.toast(e, true),
         }
     }
