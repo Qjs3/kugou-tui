@@ -1,0 +1,57 @@
+# kgm 配置示例（复制到 $XDG_CONFIG_HOME/kugou-tui/config.toml 或 --config 指定）
+# 缺失字段会自动使用默认值；version 用于配置迁移（当前为 2）。
+version = 2
+
+[ui]
+# 侧边栏折叠：宽屏（>=110 列）在 24 列完整导航 / 4 列图标轨间切换；
+# 窄屏（80–109 列）在 4 列图标轨 / 0 列间切换。Ctrl+B 也可切换。
+sidebar_collapsed = false
+# 封面协议：auto（Kitty 优先，否则半块→首字母色块）| kitty | halfblock | tile | ascii | off
+cover_protocol = "auto"
+# 主题：midnight（固定高对比暗色）| cover（跟随封面，由 follow_cover_theme 控制）
+theme = "midnight"
+# 跟随封面动态取色：量化封面主色 → 亮度拟合 → WCAG AA 对比度校验（≥ 4.5:1）
+# 设置页「主题」Enter 可直接切换；封面加载完成后生效
+follow_cover_theme = false
+# 导航键模式（F2 切换）：
+#   hjkl   —— 默认：j/k 选择、h/l 切 tab；方向键 ←/→ 调进度、↑/↓ 调音量（Shift+←/→ ±30s）
+#   arrows —— 方向键导航：↑/↓ 选择、←/→ 切 tab；h/l 调进度（Shift+h/l ±30s）、j/k 调音量
+nav_mode = "hjkl"
+# 鼠标悬停在按钮 / 页签 / 列表行 / 侧边栏 / 歌词行 / 进度条时高亮
+mouse_hover = true
+
+[playback]
+volume = 70
+# sequential（顺序播放，到末尾停止）| repeat_one（单曲循环）| repeat_all（列表循环）| shuffle（随机）
+mode = "repeat_all"
+speed = 1.0
+# standard（标准）| high（高品）| lossless（无损）；当前为 P1 预留，下次解析音源时生效
+quality = "high"
+# 启动时恢复上次队列与进度（恢复为暂停状态，按 Space 继续）
+resume_on_start = true
+
+[lyrics]
+# 双语歌词：原文下方显示译文（NowPlaying 中 T 也可切换）
+show_translation = true
+# 歌词偏移（毫秒）：正值让歌词更晚出现，负值更早出现；设置页可按 100ms 调整
+offset_ms = 0
+
+[visualizer]
+# 默认关闭并记住状态：
+#   Mock 后端提供合成频谱；mpv 后端通过 FFmpeg PCM tap + FFT 分析当前曲目（需要 ffmpeg）
+#   找不到 ffmpeg 时自动降级关闭并提示
+enabled = false
+# 可视化帧率上限：10 / 15 / 20 / 30，由音频线程统一节流（Mock 与 mpv 都生效）
+fps = 15
+# 样式：bars（字符柱状）| braille（2×4 点阵）| blocks（彩色色块）
+style = "bars"
+
+[audio]
+# auto（优先 mpv，失败回退无声 Mock）| mpv | mock
+backend = "auto"
+
+[provider]
+# mock（离线 Mock 曲库 + Mock 每日 VIP 演示）| kugou（离线 Mock 曲库 + 酷狗真实每日 VIP 接口）
+kind = "mock"
+# 酷狗会话文件路径；留空则使用 $KUGOU_SESSION_FILE 或 <data_dir>/kugou_session.json
+# kugou_session_file = "/home/you/.local/share/kugou-tui/kugou_session.json"

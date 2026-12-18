@@ -1,0 +1,175 @@
+//! Terminal setup, event loop and wiring of audio/provider/storage.
+
+use std::io::{self, Write};
+use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event};
+use crossterm::execute;
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+
+use crate::app::{App, Msg, ResolvedAudio};
+use crate::audio::mock::MockAudioBackend;
+use crate::audio::mpv::MpvBackend;
+use crate::audio::{spawn_audio_backend, AudioBackend, AudioEvent, AudioHandle};
+use crate::config::{AudioBackendKind, Config, Paths};
+use crate::cover::KittyCompositor;
+use crate::providers::mock::MockProvider;
+use crate::providers::MusicProvider;
+use crate::storage::SqliteStorage;
+
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+    }
+}
+
+pub fn run(cfg: Config, paths: Paths) -> Result<(), String> {
+    std::fs::create_dir_all(&paths.data_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+
+    let store = Arc::new(SqliteStorage::open(&paths.db_file())?);
+    let provider: Arc<dyn MusicProvider> = Arc::new(MockProvider::new(paths.mock_audio_dir()));
+
+    let (tx, rx) = mpsc::channel::<Msg>();
+
+    // Audio backend selection.
+    let (backend, kind, label, startup_notice): (Box<dyn AudioBackend>, ResolvedAudio, String, Option<String>) =
+        match cfg.audio.backend {
+            AudioBackendKind::Mock => (
+                Box::new(MockAudioBackend::new()),
+                ResolvedAudio::Mock,
+                "Mock 模拟".into(),
+                None,
+            ),
+            AudioBackendKind::Mpv => match MpvBackend::new() {
+                Ok(b) => (Box::new(b), ResolvedAudio::Mpv, "mpv".into(), None),
+                Err(e) => (
+                    Box::new(MockAudioBackend::new()),
+                    ResolvedAudio::Mock,
+                    "Mock 模拟".into(),
+                    Some(format!("mpv 初始化失败（{e}），已切换为 Mock 模拟播放（无声）")),
+                ),
+            },
+            AudioBackendKind::Auto => match MpvBackend::new() {
+                Ok(b) => (Box::new(b), ResolvedAudio::Mpv, "mpv".into(), None),
+                Err(_) => (
+                    Box::new(MockAudioBackend::new()),
+                    ResolvedAudio::Mock,
+                    "Mock 模拟".into(),
+                    Some("未找到可用的 mpv，已切换为 Mock 模拟播放（无声演示）".into()),
+                ),
+            },
+        };
+    let tx_for_audio: Sender<Msg> = tx.clone();
+    let audio: AudioHandle = spawn_audio_backend(backend, move |ev: AudioEvent| {
+        let _ = tx_for_audio.send(Msg::Audio(ev));
+    });
+
+    // Terminal setup + RAII restore guard.
+    enable_raw_mode().map_err(|e| format!("启用 raw 模式失败: {e}"))?;
+    let _guard = TerminalGuard;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)
+        .map_err(|e| format!("初始化终端失败: {e}"))?;
+    let backend_term = CrosstermBackend::new(stdout);
+    // Note: deliberately avoid `terminal.clear()` — it issues a cursor-position
+    // query (DSR) and blocks/fails on ptys and terminals that do not answer it.
+    // The first frame paints the entire viewport, so an explicit clear is not needed.
+    let mut terminal = Terminal::new(backend_term).map_err(|e| format!("创建终端失败: {e}"))?;
+
+    // Spectrum capability: Mock synthesises bands; mpv uses an ffmpeg PCM tap.
+    let ffmpeg_available = match std::env::var("KGM_FFMPEG_BIN") {
+        Ok(bin) if !bin.is_empty() => std::process::Command::new(bin)
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false),
+        _ => std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false),
+    };
+    let viz_supported = kind == ResolvedAudio::Mock || (kind == ResolvedAudio::Mpv && ffmpeg_available);
+
+    let mut app = App::new(
+        cfg,
+        paths,
+        provider,
+        store,
+        audio,
+        kind,
+        label,
+        viz_supported,
+        tx,
+        startup_notice,
+    );
+    let mut compositor = KittyCompositor::new();
+    let mut last_tick = Instant::now();
+
+    let result = (|| -> Result<(), String> {
+        loop {
+            let mut got = false;
+            while let Ok(msg) = rx.try_recv() {
+                app.update(msg);
+                got = true;
+            }
+            if event::poll(Duration::from_millis(if got { 0 } else { 16 })).map_err(|e| format!("事件轮询失败: {e}"))? {
+                let ev = event::read().map_err(|e| format!("读取事件失败: {e}"))?;
+                match ev {
+                    Event::Key(key) => app.update(Msg::Key(key)),
+                    Event::Mouse(mouse) => app.update(Msg::Mouse(mouse)),
+                    Event::Resize(_, _) => app.update(Msg::Resize),
+                    Event::FocusLost => app.update(Msg::FocusLost),
+                    _ => {}
+                }
+                got = true;
+            }
+            if last_tick.elapsed() >= Duration::from_millis(90) {
+                app.update(Msg::Tick);
+                last_tick = Instant::now();
+            }
+            if app.quit {
+                break;
+            }
+            if app.dirty || got {
+                terminal.draw(|frame| crate::ui::render(frame, &mut app)).map_err(|e| format!("绘制失败: {e}"))?;
+                let desired = app.cover_plan.clone();
+                if let Some(bytes) = compositor.sync(desired.as_ref()) {
+                    let backend = terminal.backend_mut();
+                    let _ = backend.write_all(&bytes);
+                    let _ = backend.flush();
+                }
+                app.dirty = false;
+            }
+        }
+        Ok(())
+    })();
+
+    // Clear any Kitty image before restoring the terminal.
+    if let Some(bytes) = compositor.clear_escape() {
+        let backend = terminal.backend_mut();
+        let _ = backend.write_all(&bytes);
+        let _ = backend.flush();
+    }
+    app.persist_player();
+    app.save_config();
+
+    // Give the audio thread a chance to stop mpv cleanly.
+    app.audio.send(crate::audio::AudioCmd::Shutdown);
+    std::thread::sleep(Duration::from_millis(40));
+
+    drop(terminal);
+    result
+}

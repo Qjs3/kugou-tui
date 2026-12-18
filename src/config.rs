@@ -1,0 +1,342 @@
+//! User configuration (TOML, versioned) and XDG paths.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::domain::{PlayMode, Quality};
+
+pub const CONFIG_VERSION: u32 = 2;
+
+/// Navigation key scheme. `Hjkl` is the default media-style layout: hjkl moves
+/// and arrows seek / change volume. `Arrows` swaps the two families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NavMode {
+    #[default]
+    Hjkl,
+    Arrows,
+}
+
+impl NavMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            NavMode::Hjkl => "hjkl 导航（默认）",
+            NavMode::Arrows => "方向键导航",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            NavMode::Hjkl => "j/k 选择 · h/l 切 tab · 方向键调音量/进度",
+            NavMode::Arrows => "↑/↓ 选择 · ←/→ 切 tab · j/k 音量 · h/l 进度",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            NavMode::Hjkl => NavMode::Arrows,
+            NavMode::Arrows => NavMode::Hjkl,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverProtocol {
+    #[default]
+    Auto,
+    Kitty,
+    Halfblock,
+    Tile,
+    Ascii,
+    Off,
+}
+
+impl CoverProtocol {
+    pub fn label(self) -> &'static str {
+        match self {
+            CoverProtocol::Auto => "自动（Kitty 优先）",
+            CoverProtocol::Kitty => "Kitty graphics",
+            CoverProtocol::Halfblock => "Unicode 半块",
+            CoverProtocol::Tile => "首字母色块",
+            CoverProtocol::Ascii => "ASCII",
+            CoverProtocol::Off => "关闭",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            CoverProtocol::Auto => CoverProtocol::Kitty,
+            CoverProtocol::Kitty => CoverProtocol::Halfblock,
+            CoverProtocol::Halfblock => CoverProtocol::Tile,
+            CoverProtocol::Tile => CoverProtocol::Ascii,
+            CoverProtocol::Ascii => CoverProtocol::Off,
+            CoverProtocol::Off => CoverProtocol::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioBackendKind {
+    #[default]
+    Auto,
+    Mpv,
+    Mock,
+}
+
+impl AudioBackendKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            AudioBackendKind::Auto => "自动（mpv 优先）",
+            AudioBackendKind::Mpv => "mpv",
+            AudioBackendKind::Mock => "Mock（模拟）",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    #[default]
+    Mock,
+    #[serde(alias = "kugou")]
+    Kugou,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub sidebar_collapsed: bool,
+    pub cover_protocol: CoverProtocol,
+    pub theme: String,
+    pub follow_cover_theme: bool,
+    pub nav_mode: NavMode,
+    pub mouse_hover: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            sidebar_collapsed: false,
+            cover_protocol: CoverProtocol::Auto,
+            theme: "midnight".into(),
+            follow_cover_theme: false,
+            nav_mode: NavMode::Hjkl,
+            mouse_hover: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaybackConfig {
+    pub volume: u8,
+    pub mode: PlayMode,
+    pub speed: f32,
+    pub quality: Quality,
+    pub resume_on_start: bool,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self {
+            volume: 70,
+            mode: PlayMode::RepeatAll,
+            speed: 1.0,
+            quality: Quality::High,
+            resume_on_start: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LyricsConfig {
+    pub show_translation: bool,
+    pub offset_ms: i64,
+}
+
+impl Default for LyricsConfig {
+    fn default() -> Self {
+        Self { show_translation: true, offset_ms: 0 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualizerConfig {
+    pub enabled: bool,
+    pub fps: u8,
+    pub style: String,
+}
+
+impl Default for VisualizerConfig {
+    fn default() -> Self {
+        Self { enabled: false, fps: 15, style: "bars".into() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    pub backend: AudioBackendKind,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self { backend: AudioBackendKind::Auto }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderConfig {
+    pub kind: ProviderKind,
+    /// Optional JSON file holding a Kugou session (`userid`, `token`, `dfid`, ...).
+    pub kugou_session_file: Option<String>,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self { kind: ProviderKind::Mock, kugou_session_file: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub version: u32,
+    pub ui: UiConfig,
+    pub playback: PlaybackConfig,
+    pub lyrics: LyricsConfig,
+    pub visualizer: VisualizerConfig,
+    pub audio: AudioConfig,
+    pub provider: ProviderConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            ui: UiConfig::default(),
+            playback: PlaybackConfig::default(),
+            lyrics: LyricsConfig::default(),
+            visualizer: VisualizerConfig::default(),
+            audio: AudioConfig::default(),
+            provider: ProviderConfig::default(),
+        }
+    }
+}
+
+impl Config {
+    /// Load a config file, migrating older versions. Missing file -> defaults.
+    pub fn load_or_default(path: &Path) -> Result<Self, String> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let text = fs::read_to_string(path).map_err(|e| format!("读取配置失败: {e}"))?;
+        Self::from_toml_str(&text)
+    }
+
+    pub fn from_toml_str(text: &str) -> Result<Self, String> {
+        let mut value: toml::Value = toml::from_str(text).map_err(|e| format!("解析配置失败: {e}"))?;
+        migrate_value(&mut value)?;
+        let cfg: Config = value.try_into().map_err(|e| format!("配置字段无效: {e}"))?;
+        Ok(cfg)
+    }
+
+    pub fn to_toml_string(&self) -> String {
+        toml::to_string_pretty(self).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, self.to_toml_string()).map_err(|e| format!("写配置失败: {e}"))?;
+        fs::rename(&tmp, path).map_err(|e| format!("保存配置失败: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Config migration chain. v0 (no `version`) -> v1 simply stamps the version
+/// and upgrades the old `provider.type = "mock"` spelling.
+fn migrate_value(value: &mut toml::Value) -> Result<(), String> {
+    let table = value.as_table_mut().ok_or_else(|| "配置根节点必须是表".to_string())?;
+    let version = table.get("version").and_then(|v| v.as_integer()).unwrap_or(0) as u32;
+    if version > CONFIG_VERSION {
+        return Err(format!(
+            "配置版本 {version} 高于当前支持的版本 {CONFIG_VERSION}，请升级程序"
+        ));
+    }
+    if version < 1 {
+        if let Some(provider) = table.get_mut("provider").and_then(|v| v.as_table_mut()) {
+            if let Some(old) = provider.remove("type") {
+                provider.entry("kind".to_string()).or_insert(old);
+            }
+        }
+        table.insert("version".to_string(), toml::Value::Integer(1));
+    }
+    if version < 2 {
+        // v1 -> v2: interaction options. Missing keys would also be filled by
+        // serde defaults, but writing them explicitly documents the migration.
+        if !table.contains_key("ui") {
+            table.insert("ui".to_string(), toml::Value::Table(toml::map::Map::new()));
+        }
+        if let Some(ui) = table.get_mut("ui").and_then(|v| v.as_table_mut()) {
+            ui.entry("nav_mode".to_string())
+                .or_insert_with(|| toml::Value::String("hjkl".to_string()));
+            ui.entry("mouse_hover".to_string()).or_insert(toml::Value::Boolean(true));
+        }
+        table.insert("version".to_string(), toml::Value::Integer(2));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub config_file: PathBuf,
+    pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
+}
+
+impl Paths {
+    pub fn resolve(config_override: Option<&Path>, data_override: Option<&Path>) -> Self {
+        let config_base = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("kugou-tui");
+        let data_base = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("kugou-tui");
+        let cache_base = dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("kugou-tui");
+        let data_dir = data_override.map(Path::to_path_buf).unwrap_or(data_base);
+        Self {
+            config_file: config_override
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| config_base.join("config.toml")),
+            cache_dir: cache_base,
+            data_dir,
+        }
+    }
+
+    pub fn db_file(&self) -> PathBuf {
+        self.data_dir.join("data.db")
+    }
+    pub fn log_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+    pub fn mock_audio_dir(&self) -> PathBuf {
+        self.cache_dir.join("mock_audio")
+    }
+    pub fn covers_dir(&self) -> PathBuf {
+        self.cache_dir.join("covers")
+    }
+    pub fn kugou_session_file(&self, configured: Option<&str>) -> PathBuf {
+        if let Some(p) = configured {
+            return PathBuf::from(p);
+        }
+        if let Ok(p) = std::env::var("KUGOU_SESSION_FILE") {
+            if !p.is_empty() {
+                return PathBuf::from(p);
+            }
+        }
+        self.data_dir.join("kugou_session.json")
+    }
+}

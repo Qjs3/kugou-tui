@@ -1,0 +1,9 @@
+{
+  "userid": "你的酷狗 userid",
+  "token": "你的酷狗登录 token",
+  "dfid": "设备 dfid（可留空，默认 '-' 使用固定占位设备身份）",
+  "vip_type": "0",
+  "vip_token": "",
+  "t1": "",
+  "session_id": ""
+}

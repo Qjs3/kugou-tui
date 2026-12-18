@@ -1,0 +1,592 @@
+{
+  "hot_searches": [
+    "夜航船",
+    "林深",
+    "潮汐",
+    "晚风",
+    "纯音乐",
+    "南方以南",
+    "霓虹"
+  ],
+  "artists": [
+    {
+      "id": "ar1",
+      "name": "林深",
+      "bio": "独立唱作人，擅长把夜色写进旋律里。",
+      "avatar": "covers/ar1.png"
+    },
+    {
+      "id": "ar2",
+      "name": "雾屿乐队",
+      "bio": "来自海边的四人乐队，声音里有潮湿的风。",
+      "avatar": "covers/ar2.png"
+    },
+    {
+      "id": "ar3",
+      "name": "苏晚",
+      "bio": "治愈系女声，用温柔记录日常。",
+      "avatar": "covers/ar3.png"
+    },
+    {
+      "id": "ar4",
+      "name": "星河计划",
+      "bio": "电子音乐双人组，专注合成器与太空感。",
+      "avatar": "covers/ar4.png"
+    },
+    {
+      "id": "ar5",
+      "name": "阿澈",
+      "bio": "街头说唱新人，押韵是他的日记本。",
+      "avatar": "covers/ar5.png"
+    },
+    {
+      "id": "ar6",
+      "name": "南风",
+      "bio": "民谣歌者，背着吉他走过南方十二城。",
+      "avatar": "covers/ar6.png"
+    }
+  ],
+  "albums": [
+    {
+      "id": "al1",
+      "name": "夜航船",
+      "artist_ids": [
+        "ar1"
+      ],
+      "cover": "covers/c01.png",
+      "release_date": "2025-11-02",
+      "description": "写给深夜未眠人的八首歌。",
+      "song_ids": [
+        "s01",
+        "s07"
+      ]
+    },
+    {
+      "id": "al2",
+      "name": "潮汐之间",
+      "artist_ids": [
+        "ar2"
+      ],
+      "cover": "covers/c02.png",
+      "release_date": "2025-08-19",
+      "description": "潮起潮落之间，是我们没说出口的话。",
+      "song_ids": [
+        "s02",
+        "s10"
+      ]
+    },
+    {
+      "id": "al3",
+      "name": "晚风来信",
+      "artist_ids": [
+        "ar3"
+      ],
+      "cover": "covers/c03.png",
+      "release_date": "2026-01-12",
+      "description": "把傍晚的风折成一封信寄给你。",
+      "song_ids": [
+        "s03",
+        "s09"
+      ]
+    },
+    {
+      "id": "al4",
+      "name": "星际漫游",
+      "artist_ids": [
+        "ar4"
+      ],
+      "cover": "covers/c04.png",
+      "release_date": "2025-06-06",
+      "description": "一次没有返程票的合成器旅行。",
+      "song_ids": [
+        "s04",
+        "s08"
+      ]
+    },
+    {
+      "id": "al5",
+      "name": "街角笔记",
+      "artist_ids": [
+        "ar5"
+      ],
+      "cover": "covers/c05.png",
+      "release_date": "2025-09-30",
+      "description": "街角、便利店与凌晨三点的押韵。",
+      "song_ids": [
+        "s05",
+        "s11"
+      ]
+    },
+    {
+      "id": "al6",
+      "name": "南方以南",
+      "artist_ids": [
+        "ar6"
+      ],
+      "cover": "covers/c06.png",
+      "release_date": "2024-12-20",
+      "description": "南方以南，有海风和旧车站。",
+      "song_ids": [
+        "s06",
+        "s12"
+      ]
+    }
+  ],
+  "songs": [
+    {
+      "id": "s01",
+      "title": "夜航船",
+      "artist_ids": [
+        "ar1"
+      ],
+      "album_id": "al1",
+      "duration_ms": 36000,
+      "cover": "covers/s01.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "流行",
+        "民谣"
+      ],
+      "track_no": 1,
+      "audio": "audio/s01.ogg",
+      "lyric": "lyrics/s01.lrc",
+      "translation": "lyrics/s01.trans.lrc",
+      "instrumental": false
+    },
+    {
+      "id": "s02",
+      "title": "潮汐之间",
+      "artist_ids": [
+        "ar2"
+      ],
+      "album_id": "al2",
+      "duration_ms": 38000,
+      "cover": "covers/s02.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "独立",
+        "摇滚"
+      ],
+      "track_no": 2,
+      "audio": "audio/s02.ogg",
+      "lyric": "lyrics/s02.lrc",
+      "translation": null,
+      "instrumental": false
+    },
+    {
+      "id": "s03",
+      "title": "晚风来信",
+      "artist_ids": [
+        "ar3"
+      ],
+      "album_id": "al3",
+      "duration_ms": 36000,
+      "cover": "covers/s03.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "流行",
+        "治愈"
+      ],
+      "track_no": 3,
+      "audio": "audio/s03.ogg",
+      "lyric": null,
+      "translation": null,
+      "instrumental": true
+    },
+    {
+      "id": "s04",
+      "title": "星际漫游",
+      "artist_ids": [
+        "ar4"
+      ],
+      "album_id": "al4",
+      "duration_ms": 40000,
+      "cover": "covers/s04.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "电子",
+        "氛围"
+      ],
+      "track_no": 4,
+      "audio": "audio/s04.ogg",
+      "lyric": null,
+      "translation": null,
+      "instrumental": false
+    },
+    {
+      "id": "s05",
+      "title": "街角笔记",
+      "artist_ids": [
+        "ar5"
+      ],
+      "album_id": "al5",
+      "duration_ms": 36000,
+      "cover": "covers/s05.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": false,
+      "restricted_reason": "会员专享，暂无版权（Mock 演示不可播）",
+      "tags": [
+        "说唱"
+      ],
+      "track_no": 5,
+      "audio": "audio/s05.ogg",
+      "lyric": "lyrics/s05.lrc",
+      "translation": null,
+      "instrumental": false
+    },
+    {
+      "id": "s06",
+      "title": "南方以南",
+      "artist_ids": [
+        "ar6"
+      ],
+      "album_id": "al6",
+      "duration_ms": 36000,
+      "cover": "covers/s06.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "民谣"
+      ],
+      "track_no": 6,
+      "audio": "audio/s06.ogg",
+      "lyric": "lyrics/s06.lrc",
+      "translation": null,
+      "instrumental": false
+    },
+    {
+      "id": "s07",
+      "title": "雨停之前",
+      "artist_ids": [
+        "ar1"
+      ],
+      "album_id": "al1",
+      "duration_ms": 34000,
+      "cover": "covers/s07.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "民谣",
+        "治愈"
+      ],
+      "track_no": 7,
+      "audio": "audio/s07.ogg",
+      "lyric": "lyrics/s07.lrc",
+      "translation": "lyrics/s07.trans.lrc",
+      "instrumental": false
+    },
+    {
+      "id": "s08",
+      "title": "霓虹回声",
+      "artist_ids": [
+        "ar4"
+      ],
+      "album_id": "al4",
+      "duration_ms": 38000,
+      "cover": "covers/s08.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "电子",
+        "合成器"
+      ],
+      "track_no": 8,
+      "audio": "audio/s08.ogg",
+      "lyric": "lyrics/s08.lrc",
+      "translation": null,
+      "instrumental": false
+    },
+    {
+      "id": "s09",
+      "title": "凌晨三点",
+      "artist_ids": [
+        "ar3"
+      ],
+      "album_id": "al3",
+      "duration_ms": 36000,
+      "cover": "covers/s09.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "流行",
+        "夜晚"
+      ],
+      "track_no": 9,
+      "audio": "audio/s09.ogg",
+      "lyric": "lyrics/s09.lrc",
+      "translation": null,
+      "instrumental": false
+    },
+    {
+      "id": "s10",
+      "title": "逆风信号",
+      "artist_ids": [
+        "ar2"
+      ],
+      "album_id": "al2",
+      "duration_ms": 36000,
+      "cover": "covers/s10.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "摇滚",
+        "独立"
+      ],
+      "track_no": 10,
+      "audio": "audio/s10.ogg",
+      "lyric": "lyrics/s10.lrc",
+      "translation": null,
+      "instrumental": false
+    },
+    {
+      "id": "s11",
+      "title": "坏掉的唱片",
+      "artist_ids": [
+        "ar5"
+      ],
+      "album_id": "al5",
+      "duration_ms": 32000,
+      "cover": "covers/s11.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "说唱"
+      ],
+      "track_no": 11,
+      "audio": "audio/s11.ogg",
+      "lyric": "lyrics/s11.lrc",
+      "translation": null,
+      "instrumental": false
+    },
+    {
+      "id": "s12",
+      "title": "开往南方以南的绿皮火车经过很多站台",
+      "artist_ids": [
+        "ar6"
+      ],
+      "album_id": "al6",
+      "duration_ms": 44000,
+      "cover": "covers/s12.png",
+      "source": "mock",
+      "qualities": [
+        "standard",
+        "high",
+        "lossless"
+      ],
+      "playable": true,
+      "restricted_reason": null,
+      "tags": [
+        "民谣",
+        "叙事"
+      ],
+      "track_no": 12,
+      "audio": "audio/s12.ogg",
+      "lyric": "lyrics/s12.lrc",
+      "translation": null,
+      "instrumental": false
+    }
+  ],
+  "playlists": [
+    {
+      "id": "pl1",
+      "name": "深夜电台",
+      "description": "夜深了，把耳机戴上，让这些歌陪你到天亮。",
+      "tags": [
+        "夜晚",
+        "治愈",
+        "民谣"
+      ],
+      "cover": "#6d28d9",
+      "emoji": "🌙",
+      "pinned": true,
+      "song_ids": [
+        "s01",
+        "s07",
+        "s09",
+        "s06",
+        "s03"
+      ]
+    },
+    {
+      "id": "pl2",
+      "name": "专注工作",
+      "description": "少一点人声，多一点心流。",
+      "tags": [
+        "专注",
+        "器乐",
+        "电子"
+      ],
+      "cover": "#0f766e",
+      "emoji": "🎯",
+      "pinned": false,
+      "song_ids": [
+        "s04",
+        "s08",
+        "s03"
+      ]
+    },
+    {
+      "id": "pl3",
+      "name": "华语新声",
+      "description": "本周值得一听的华语原创。",
+      "tags": [
+        "华语",
+        "新歌",
+        "推荐"
+      ],
+      "cover": "#be123c",
+      "emoji": "🎤",
+      "pinned": false,
+      "song_ids": [
+        "s01",
+        "s02",
+        "s06",
+        "s10"
+      ]
+    },
+    {
+      "id": "pl4",
+      "name": "City Pop 漫游",
+      "description": "霓虹、合成器与夜晚的城市。",
+      "tags": [
+        "CityPop",
+        "复古",
+        "夜晚"
+      ],
+      "cover": "#0369a1",
+      "emoji": "🌆",
+      "pinned": false,
+      "song_ids": [
+        "s08",
+        "s09",
+        "s04"
+      ]
+    },
+    {
+      "id": "pl5",
+      "name": "运动节拍",
+      "description": "跟着鼓点跑起来。",
+      "tags": [
+        "运动",
+        "燃",
+        "节奏"
+      ],
+      "cover": "#c2410c",
+      "emoji": "🏃",
+      "pinned": false,
+      "song_ids": [
+        "s10",
+        "s02",
+        "s08",
+        "s05"
+      ]
+    }
+  ],
+  "charts": [
+    {
+      "id": "ch1",
+      "name": "飙升榜",
+      "description": "24 小时热度上升最快",
+      "song_ids": [
+        "s08",
+        "s01",
+        "s02",
+        "s09",
+        "s10"
+      ]
+    },
+    {
+      "id": "ch2",
+      "name": "新歌榜",
+      "description": "新鲜出炉的原创作品",
+      "song_ids": [
+        "s07",
+        "s08",
+        "s03",
+        "s06",
+        "s12"
+      ]
+    },
+    {
+      "id": "ch3",
+      "name": "热歌榜",
+      "description": "大家都在听",
+      "song_ids": [
+        "s01",
+        "s09",
+        "s02",
+        "s06",
+        "s04"
+      ]
+    }
+  ]
+}

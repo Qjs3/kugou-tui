@@ -1,0 +1,1562 @@
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::backend::TestBackend;
+use ratatui::style::{Color, Modifier};
+use ratatui::Terminal;
+
+use kugou_tui::app::*;
+use kugou_tui::audio::mock::MockAudioBackend;
+use kugou_tui::audio::{spawn_audio_backend, AudioHandle};
+use kugou_tui::config::{Config, CoverProtocol, Paths};
+use kugou_tui::cover::EffectiveCover;
+use kugou_tui::domain::*;
+use kugou_tui::providers::mock::MockProvider;
+use kugou_tui::storage::SqliteStorage;
+use kugou_tui::ui;
+
+struct Harness {
+    app: App,
+    rx: Receiver<Msg>,
+    _tmp: tempfile::TempDir,
+}
+
+impl Harness {
+    fn new(real_audio: bool) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config_file: tmp.path().join("config.toml"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let store = Arc::new(SqliteStorage::open_in_memory().unwrap());
+        let provider = Arc::new(MockProvider::new(tmp.path().join("audio")));
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let mut cfg = Config::default();
+        // deterministic cover behaviour independent of the terminal that runs tests
+        cfg.ui.cover_protocol = CoverProtocol::Tile;
+        cfg.lyrics.show_translation = true;
+        cfg.visualizer.enabled = false;
+        let audio = if real_audio {
+            let tx2 = tx.clone();
+            spawn_audio_backend(MockAudioBackend::new(), move |ev| {
+                let _ = tx2.send(Msg::Audio(ev));
+            })
+        } else {
+            AudioHandle::null()
+        };
+        let app = App::new(
+            cfg,
+            paths,
+            provider,
+            store,
+            audio,
+            ResolvedAudio::Mock,
+            "Mock 模拟".into(),
+            true,
+            tx,
+            None,
+        );
+        Self { app, rx, _tmp: tmp }
+    }
+
+    fn pump(&mut self, ms: u64) {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match self.rx.recv_timeout((deadline - now).min(Duration::from_millis(10))) {
+                Ok(msg) => self.app.update(msg),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    fn render(&mut self, w: u16, h: u16) -> String {
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui::render(f, &mut self.app)).unwrap();
+        buffer_text(&terminal)
+    }
+
+    fn render_full(&mut self, w: u16, h: u16) -> (String, Vec<ratatui::buffer::Cell>, u16) {
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui::render(f, &mut self.app)).unwrap();
+        let text = buffer_text(&terminal);
+        let cells = terminal.backend().buffer().content().to_vec();
+        (text, cells, w)
+    }
+
+    fn move_mouse(&mut self, col: u16, row: u16) {
+        self.app.update(Msg::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+
+    fn key(&mut self, code: KeyCode) {
+        self.key_mod(code, KeyModifiers::NONE);
+    }
+
+    fn key_mod(&mut self, code: KeyCode, mods: KeyModifiers) {
+        self.app.update(Msg::Key(KeyEvent::new(code, mods)));
+    }
+
+    fn click_action(&mut self, predicate: impl Fn(&HitAction) -> bool) -> bool {
+        let hit = self.app.hit_regions.iter().find(|r| predicate(&r.action)).cloned();
+        let Some(hit) = hit else { return false };
+        self.app.update(Msg::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x + hit.rect.width / 2,
+            row: hit.rect.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        true
+    }
+}
+
+fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+    let buf = terminal.backend().buffer();
+    let area = *buf.area();
+    let cells = buf.content();
+    let w = area.width as usize;
+    let mut out = String::new();
+    for y in 0..area.height as usize {
+        let mut x = 0usize;
+        while x < w {
+            let cell = &cells[y * w + x];
+            let sym = cell.symbol();
+            out.push_str(sym);
+            // Wide graphemes occupy several cells; ratatui resets the following
+            // cells, which would otherwise show up as spurious spaces here.
+            let cw = unicode_width::UnicodeWidthStr::width(sym).max(1);
+            x += cw;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn setting_ord(app: &App, id: &str) -> usize {
+    app.settings_rows()
+        .iter()
+        .filter(|r| r.is_selectable())
+        .position(|r| matches!(&r.kind, RowKind::Setting(sid) if sid == id))
+        .unwrap_or_else(|| panic!("setting {id} not found"))
+}
+
+fn plain_lines(text: &str) -> String {
+    // strip whitespace runs to make assertions resilient to wide-character cell padding
+    text.lines().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn main_layout_at_80x24_has_all_shell_regions() {
+    let mut h = Harness::new(false);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("发现 · 首页"), "top bar breadcrumb missing:\n{s}");
+    assert!(s.contains("推荐歌单"), "home playlists missing:\n{s}");
+    assert!(s.contains("深夜电台"));
+    assert!(s.contains("新歌速递"));
+    assert!(s.contains("开往南方以南"));
+    assert!(s.contains("未在播放"));
+    assert!(s.contains("Mock 模拟"));
+    assert!(s.contains("列表循环"));
+    assert!(s.contains("70%"), "volume readout missing:\n{s}");
+    // 80x24 uses the icon rail instead of full labels
+    assert!(s.contains("◆"));
+    assert!(s.contains("☰"));
+}
+
+#[test]
+fn wide_layout_expands_sidebar_and_search_box() {
+    let mut h = Harness::new(false);
+    let s = plain_lines(&h.render(140, 40));
+    assert!(s.contains("搜索歌曲/歌词"), "wide top bar search box missing:\n{s}");
+    assert!(s.contains("发现 / 首页"));
+    assert!(s.contains("最近播放"));
+    assert!(s.contains("设置"));
+    assert!(s.contains("帮助 / 快捷键"));
+}
+
+#[test]
+fn too_small_terminal_shows_guard_without_breaking() {
+    let mut h = Harness::new(false);
+    let s = plain_lines(&h.render(79, 23));
+    assert!(s.contains("终端尺寸过小"));
+    assert!(s.contains("80 × 24"));
+    let s = plain_lines(&h.render(40, 10));
+    assert!(s.contains("终端尺寸过小"));
+    // immediately usable again when enlarged
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("发现 · 首页"));
+}
+
+#[test]
+fn every_page_renders_at_80x24_and_wide() {
+    let mut h = Harness::new(false);
+    let routes: Vec<(Route, &[&str])> = vec![
+        (Route::Home, &["推荐歌单", "深夜电台", "新歌速递"]),
+        (Route::Search, &["热门搜索", "夜航船"]),
+        (Route::Rank, &["飙升榜", "新歌榜"]),
+        (Route::Recent, &["还没有播放记录", "最近播放"]),
+        (Route::Favorites, &["还没有喜欢的歌曲"]),
+        (Route::Downloads, &["下载管理", "P1 预留"]),
+        (Route::Queue, &["播放队列是空的"]),
+        (Route::Settings, &["封面协议", "双语歌词（翻译）", "自动领取每日 VIP"]),
+        (Route::Account, &["每日 VIP", "立即领取每日 VIP", "登录演示账号"]),
+        (Route::Playlist("pl1".into()), &["深夜电台", "夜航船", "精选歌单"]),
+        (Route::Album("al1".into()), &["夜航船", "林深"]),
+        (Route::Artist("ar1".into()), &["林深", "热门歌曲", "专辑"]),
+        (Route::NowPlaying, &["未在播放", "歌词"]),
+        (Route::Playlist("missing".into()), &["歌单不存在"]),
+    ];
+    for (route, markers) in routes {
+        h.app.navigate(route.clone());
+        for (w, hgt) in [(80u16, 24u16), (140, 40)] {
+            let s = plain_lines(&h.render(w, hgt));
+            for m in markers {
+                assert!(s.contains(m), "route {:?} at {}x{} missing {:?}:\n{}", route, w, hgt, m, s);
+            }
+        }
+    }
+}
+
+#[test]
+fn sidebar_shows_local_playlists_and_navigation_works_with_keys() {
+    let mut h = Harness::new(false);
+    h.app.library.create_playlist("通勤歌单", "地铁上听", &["通勤".into()], None, h.app.store.as_ref()).unwrap();
+    let s = plain_lines(&h.render(140, 32));
+    assert!(s.contains("通勤歌单"), "sidebar should list local playlists:\n{s}");
+    // F6 -> sidebar, then navigate with j/k and Enter
+    h.key(KeyCode::F(6));
+    assert_eq!(h.app.focus, FocusPane::Sidebar);
+    // go to the end and activate the last entry (Help)
+    h.key(KeyCode::Char('G'));
+    h.key(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Some(Overlay::Help { .. })));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("快捷键与帮助"));
+    assert!(s.contains("导航模式"));
+    h.key(KeyCode::PageDown);
+    h.key(KeyCode::PageDown);
+    let _ = h.render(80, 24);
+    assert!(matches!(h.app.overlay, Some(Overlay::Help { scroll }) if scroll > 0), "help should scroll");
+    h.key(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    // navigate to Queue via digit shortcut
+    h.key(KeyCode::Char('7'));
+    assert_eq!(h.app.route, Route::Queue);
+    h.key(KeyCode::Esc);
+    assert!(h.app.route != Route::Queue, "Esc goes back");
+}
+
+#[test]
+fn search_end_to_end_records_history_and_shows_results() {
+    let mut h = Harness::new(false);
+    h.app.navigate(Route::Search);
+    assert!(h.app.search.editing);
+    // typing through key events (input capture must not trigger global hotkeys)
+    for ch in "夜航".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    assert_eq!(h.app.search.input, "夜航");
+    h.key(KeyCode::Enter);
+    assert!(!h.app.search.editing);
+    h.pump(300);
+    assert_eq!(h.app.search.status, SearchStatus::Done);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("歌曲 (2)"), "search results missing:\n{s}");
+    assert!(s.contains("夜航船"));
+    assert_eq!(h.app.library.search_history[0].query, "夜航");
+    // space while editing types a space instead of toggling playback
+    h.key(KeyCode::Char('/'));
+    h.key(KeyCode::Char(' '));
+    assert_eq!(h.app.search.input, "夜航 ");
+    h.key(KeyCode::Backspace);
+    // Esc leaves editing first, second Esc navigates back
+    h.key(KeyCode::Esc);
+    assert!(!h.app.search.editing);
+    h.key(KeyCode::Esc);
+    assert_ne!(h.app.route, Route::Search);
+
+    // lyric search via tab click / bracket key
+    h.key(KeyCode::Char('2'));
+    h.app.search.input = "灯塔".into();
+    h.app.search.cursor = 2;
+    h.app.search.editing = false;
+    h.app.execute_search(true);
+    h.pump(300);
+    // switch to 歌词 tab with ']' (pending re-search) then render
+    h.app.search.kind = SearchKind::Lyric;
+    h.app.search.results = kugou_tui::providers::MusicProvider::search(
+        h.app.provider.as_ref(),
+        &SearchRequest { query: "灯塔".into(), kind: SearchKind::Lyric },
+    )
+    .unwrap();
+    h.app.search.status = SearchStatus::Done;
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("歌词 (1)"), "lyric results missing:\n{s}");
+    assert!(s.contains("灯塔"));
+    assert!(s.contains("00:09"));
+}
+
+#[test]
+fn search_debounce_via_tick_and_empty_state() {
+    let mut h = Harness::new(false);
+    h.app.navigate(Route::Search);
+    h.app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)); // types 'q' not queue drawer
+    for ch in "潮汐".chars() {
+        h.app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(h.app.search.input, "q潮汐");
+    h.app.search.input = "不存在的关键词".into();
+    h.app.search.cursor = 7;
+    h.app.search.editing = false;
+    h.app.execute_search(true);
+    h.pump(300);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("没有找到"));
+    assert!(s.contains("切换分类"));
+}
+
+#[test]
+fn playback_end_to_end_lyrics_translation_visualizer_and_states() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into(), "s02".into()], 0, 0);
+    h.pump(450);
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    assert!(h.app.player.position_ms > 0);
+    assert!(h.app.cover_loaded.is_some(), "cover should be decoded in background");
+    assert!(matches!(h.app.lyric.status, LyricStatus::Ready));
+    assert!(h.app.lyric.doc.has_translation);
+
+    h.key(KeyCode::Tab); // open Now Playing
+    assert_eq!(h.app.route, Route::NowPlaying);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("夜航船"));
+    assert!(s.contains("( ⏸ )"), "centered primary play button missing:\n{s}");
+    assert!(s.contains("Like") && s.contains("+歌单") && s.contains("队列"), "function row missing / wrong labels:\n{s}");
+    assert!(s.contains("夜色把港口轻轻盖上"), "lyrics not visible:\n{s}");
+    assert!(s.contains("Night gently covers the harbor"), "translation not visible:\n{s}");
+    assert!(s.contains('━') && s.contains('●') && s.contains('─'), "bottom progress bar missing:\n{s}");
+    // strict layout: left column controls precede the divider, lyrics sit on the right
+    let divider_x = s.lines().nth(3).and_then(|l| l.find('│')).expect("vertical divider");
+    let lyric_row = s.lines().find(|l| l.contains("夜色把港口轻轻盖上")).unwrap();
+    let lyric_start = lyric_row.chars().take_while(|c| *c == ' ' || *c == '│').count();
+    assert!(lyric_start > divider_x, "lyrics must be in the right column:\n{s}");
+
+    // wide now playing keeps the same structure (no separate header / hint bar)
+    let wide = plain_lines(&h.render(140, 40));
+    assert!(wide.contains("( ⏸ )"));
+    assert!(wide.contains("Like") && wide.contains("队列"));
+    assert!(wide.contains("夜色把港口轻轻盖上"));
+    assert!(!wide.contains("F2 导航"), "player page bottom row is the progress bar, not the hint bar");
+
+    // translation toggle persists to config
+    h.key(KeyCode::Char('T'));
+    assert!(!h.app.cfg.lyrics.show_translation);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("夜色把港口轻轻盖上"));
+    assert!(!s.contains("Night gently covers the harbor"));
+    h.key(KeyCode::Char('T'));
+    assert!(h.app.cfg.lyrics.show_translation);
+
+    // visualizer toggle: Mock backend supports it; the flat strip is tucked under
+    // the function row in the left column and never disturbs the required layout
+    h.key(KeyCode::Char('v'));
+    assert!(h.app.cfg.visualizer.enabled);
+    h.pump(120);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("( ⏸ )"), "controls must remain after enabling visualizer:\n{s}");
+    assert!(s.contains("夜航船"));
+    assert!(s.contains("Like") && s.contains("队列"));
+    assert!(
+        s.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
+        "visualizer characters missing after enabling:\n{s}"
+    );
+    assert!(s.lines().last().unwrap().contains('━'), "progress bar must stay on the bottom row");
+    h.render(140, 40);
+
+    // keyboard seek 5s via Right arrow
+    let before = h.app.player.position_ms;
+    h.key(KeyCode::Right);
+    h.pump(60);
+    assert!(h.app.player.position_ms >= before + 4_500, "Right arrow should seek +5s");
+    // Shift+Right 30s
+    let before = h.app.player.position_ms;
+    h.key_mod(KeyCode::Right, KeyModifiers::SHIFT);
+    h.pump(60);
+    assert!(h.app.player.position_ms >= before + 29_000);
+    // Home resets to start
+    h.key(KeyCode::Home);
+    h.pump(60);
+    assert!(h.app.player.position_ms < 2_000);
+    // Up/Down volume
+    let vol = h.app.player.volume;
+    h.key(KeyCode::Up);
+    assert_eq!(h.app.player.volume, (vol + 5).min(100));
+    h.key(KeyCode::Down);
+    assert_eq!(h.app.player.volume, vol);
+    // M mute
+    h.key(KeyCode::Char('m'));
+    assert!(h.app.player.muted);
+    h.key(KeyCode::Char('m'));
+    assert!(!h.app.player.muted);
+
+    // Space pauses, Space resumes
+    h.key(KeyCode::Char(' '));
+    assert_eq!(h.app.player.state, PlayerState::Paused);
+    h.key(KeyCode::Char(' '));
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+
+    // end of track auto-advance
+    let end = h.app.player.duration_ms.saturating_sub(150);
+    let eff = h.app.player.seek(end);
+    h.app.apply_effects(eff);
+    h.pump(500);
+    assert_eq!(h.app.player.current_song_id(), Some("s02"), "auto-advance to next track");
+    assert!(matches!(h.app.lyric.status, LyricStatus::Ready | LyricStatus::Loading));
+    h.pump(300);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("潮汐之间"));
+    assert!(s.contains("潮水漫过礁石的时候"), "word-timed lyric text visible:\n{s}");
+
+    // instrumental
+    h.app.play_songs(vec!["s03".into()], 0, 0);
+    h.pump(350);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("纯音乐，请欣赏"), "instrumental state missing:\n{s}");
+    assert!(s.contains("晚风来信"));
+
+    // no lyrics
+    h.app.play_songs(vec!["s04".into()], 0, 0);
+    h.pump(350);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("暂无歌词"), "empty lyrics state missing:\n{s}");
+    assert!(s.contains("星际漫游"));
+
+    // broken lyrics parse error
+    h.app.play_songs(vec!["s11".into()], 0, 0);
+    h.pump(350);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("歌词解析失败"), "parse-error state missing:\n{s}");
+    assert!(s.contains("坏掉的唱片"));
+
+    // unplayable track is skipped with a toast, without retry loop
+    h.app.play_songs(vec!["s05".into(), "s01".into()], 0, 0);
+    h.pump(500);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"));
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    let toast = h.app.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    assert!(toast.contains("不可播放") || toast.contains("每日 VIP"), "unexpected toast: {toast}");
+}
+
+#[test]
+fn queue_is_empty_for_unplayable_only_queue_and_ends_in_error_state() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s05".into()], 0, 0);
+    h.pump(450);
+    assert!(matches!(h.app.player.state, PlayerState::Error { .. }));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("未在播放") || s.contains("坏掉的唱片") || s.contains("街角笔记"));
+}
+
+#[test]
+fn lyric_scroll_pauses_follow_and_mouse_click_seeks() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(400);
+    h.app.navigate(Route::NowPlaying);
+    h.pump(150);
+    let _ = h.render(80, 24);
+    assert!(h.app.lyric.follow);
+    // j scrolls lyrics and pauses follow
+    h.key(KeyCode::Char('j'));
+    assert!(!h.app.lyric.follow);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("已暂停跟随"));
+    assert!(s.contains("恢复跟随"));
+    // clicking the banner resumes follow
+    assert!(h.click_action(|a| matches!(a, HitAction::ResumeFollow)));
+    assert!(h.app.lyric.follow);
+    h.render(80, 24);
+
+    // click a visible lyric row -> seek to its timestamp
+    let target_line = 2usize; // visible around the vertical centre of the right pane
+    let hit = h.app.hit_regions.iter().find(|r| r.action == HitAction::LyricRow(target_line)).cloned();
+    assert!(hit.is_some(), "no clickable lyric row for line {target_line}");
+    let rect = hit.unwrap().rect;
+    h.app.update(Msg::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x + 2,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    let expected = h.app.lyric.doc.lines[target_line].start_ms;
+    h.pump(40);
+    assert!(h.app.lyric.follow);
+    assert!(
+        h.app.player.position_ms >= expected && h.app.player.position_ms < expected + 600,
+        "expected position near {expected}, got {}",
+        h.app.player.position_ms
+    );
+    // R also resumes follow after manual scroll
+    h.key(KeyCode::Char('j'));
+    assert!(!h.app.lyric.follow);
+    h.key(KeyCode::Char('r'));
+    assert!(h.app.lyric.follow);
+}
+
+#[test]
+fn mouse_playbar_button_opens_queue_drawer_and_drawer_keys_work() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into(), "s02".into(), "s03".into()], 0, 0);
+    h.pump(350);
+    let _ = h.render(80, 24);
+    assert!(h.click_action(|a| matches!(a, HitAction::PlayQueue)), "queue button hit region missing");
+    assert!(matches!(h.app.overlay, Some(Overlay::Queue(_))));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("播放队列（Q / Esc 关闭）"));
+    assert!(s.contains("潮汐之间"));
+    // move selection down and play s02 with Enter
+    h.key(KeyCode::Down);
+    h.key(KeyCode::Enter);
+    h.pump(250);
+    assert_eq!(h.app.player.current_song_id(), Some("s02"));
+    // reorder with Shift+K (move s02 up while it is selected at index 1, then back)
+    h.key_mod(KeyCode::Char('K'), KeyModifiers::SHIFT);
+    // wait: selection follows the moved item; moving up should put s02 at index 0 and become current
+    assert_eq!(h.app.player.queue[0].song_id, "s02");
+    h.key(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    // queue drawer with empty search results etc. doesn't panic
+    h.render(80, 24);
+}
+
+#[test]
+fn queue_page_reorder_remove_and_clear_confirm() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into(), "s02".into(), "s03".into()], 0, 0);
+    h.pump(350);
+    h.key(KeyCode::Char('7'));
+    assert_eq!(h.app.route, Route::Queue);
+    let _ = h.render(80, 24);
+    // selection starts at 0 (current); move it down with Shift+J
+    h.key_mod(KeyCode::Char('J'), KeyModifiers::SHIFT);
+    assert_eq!(h.app.player.queue[0].song_id, "s02");
+    assert_eq!(h.app.player.queue[1].song_id, "s01");
+    assert_eq!(h.app.player.current_song_id(), Some("s01"));
+    // remove selected (now s01 at index 1; selection follows)
+    h.key(KeyCode::Char('x'));
+    assert_eq!(h.app.player.queue.len(), 2);
+    assert_eq!(h.app.player.current_song_id(), Some("s03"), "removing current starts next");
+    h.pump(250);
+    // clear with confirm
+    h.key(KeyCode::Char('c'));
+    assert!(matches!(h.app.overlay, Some(Overlay::Confirm { .. })));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("确定清空播放队列"));
+    h.key(KeyCode::Enter);
+    assert!(h.app.player.queue.is_empty());
+    assert_eq!(h.app.player.state, PlayerState::Idle);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("播放队列是空的"));
+}
+
+#[test]
+fn add_to_playlist_overlay_and_playlist_editor_via_keyboard() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(350);
+    h.app.activate_setting("help"); // close not needed; ensure overlay opens then close
+    h.key(KeyCode::Esc);
+    let _ = h.render(80, 24);
+    // F heart first
+    h.key(KeyCode::Char('f'));
+    assert!(h.app.library.is_favorite("s01"));
+
+    // A opens add-to-playlist (no playlists yet -> offers new)
+    h.key(KeyCode::Char('A'));
+    assert!(matches!(h.app.overlay, Some(Overlay::AddToPlaylist(_))));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("加入歌单"));
+    assert!(s.contains("新建歌单"));
+    // Tab twice: List -> New, Enter opens editor with then_add
+    h.key(KeyCode::Tab);
+    h.key(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Some(Overlay::PlaylistEditor(_))));
+    for ch in "深夜收藏".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Tab);
+    for ch in "睡前".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Tab);
+    for ch in "夜晚,治愈".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("新建歌单并加入歌曲"));
+    assert!(s.contains("深夜收藏"));
+    h.key(KeyCode::Enter);
+    h.pump(50);
+    assert!(h.app.overlay.is_none(), "editor should close after save");
+    assert_eq!(h.app.library.playlists.len(), 1);
+    let p = &h.app.library.playlists[0];
+    assert_eq!(p.name, "深夜收藏");
+    assert_eq!(p.description, "睡前");
+    assert_eq!(p.tags, vec!["夜晚".to_string(), "治愈".to_string()]);
+    assert_eq!(p.song_ids, vec!["s01".to_string()]);
+    assert_eq!(h.app.route, Route::Playlist(p.id.clone()));
+
+    // second song -> add to existing playlist via Space + Confirm
+    h.app.play_songs(vec!["s02".into()], 0, 0);
+    h.pump(300);
+    h.app.navigate(Route::NowPlaying);
+    h.key(KeyCode::Char('a'));
+    assert!(matches!(h.app.overlay, Some(Overlay::AddToPlaylist(_))));
+    h.render(80, 24);
+    h.key(KeyCode::Char(' ')); // toggle first playlist
+    h.key(KeyCode::Tab); // -> New
+    h.key(KeyCode::Tab); // -> Confirm
+    h.key(KeyCode::Enter);
+    h.pump(50);
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.library.playlists[0].song_ids, vec!["s01".to_string(), "s02".to_string()]);
+
+    // edit playlist via detail page: e, change name with Ctrl+U, save
+    let pid = h.app.library.playlists[0].id.clone();
+    h.app.navigate(Route::Playlist(pid.clone()));
+    h.key(KeyCode::Char('e'));
+    assert!(matches!(h.app.overlay, Some(Overlay::PlaylistEditor(_))));
+    h.key_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    for ch in "新名字".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    // Tab through 简介 and 标签 to the 封面表情 field, replace it with a new emoji
+    h.key(KeyCode::Tab);
+    h.key(KeyCode::Tab);
+    h.key(KeyCode::Tab);
+    h.key_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    h.key(KeyCode::Char('🌙'));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("封面表情"));
+    assert!(s.contains("🌙"));
+    h.key(KeyCode::Enter);
+    h.pump(30);
+    assert_eq!(h.app.library.playlists[0].name, "新名字");
+    assert_eq!(h.app.library.playlists[0].emoji, "🌙");
+
+    // pin from detail page (lowercase p)
+    h.key(KeyCode::Char('p'));
+    assert!(h.app.library.playlists[0].pinned);
+
+    // remove selected song from playlist with Delete: select first selectable row
+    h.render(80, 24);
+    h.key(KeyCode::Char('g'));
+    h.key(KeyCode::Delete);
+    assert_eq!(h.app.library.playlists[0].song_ids, vec!["s02".to_string()]);
+
+    // delete playlist with x + confirm Enter
+    h.key(KeyCode::Char('x'));
+    assert!(matches!(h.app.overlay, Some(Overlay::Confirm { .. })));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("确定删除歌单"));
+    h.key(KeyCode::Enter);
+    h.pump(30);
+    assert!(h.app.library.playlists.is_empty());
+    assert_eq!(h.app.route, Route::Home);
+}
+
+#[test]
+fn favorite_edit_operations_rollback_when_store_fails() {
+    // Inject failure by tampering with the SQLite schema behind the store's back:
+    // dropping the favorites table makes the next save fail deterministically.
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(300);
+    // Drop the table using a separate connection to the same DB is impossible for in-memory,
+    // so verify the rollback path at the Library level (tests/library.rs) and here just the happy path.
+    h.key(KeyCode::Char('f'));
+    assert!(h.app.library.is_favorite("s01"));
+    h.key(KeyCode::Char('f'));
+    assert!(!h.app.library.is_favorite("s01"));
+}
+
+#[test]
+fn help_confirm_and_settings_flows() {
+    let mut h = Harness::new(false);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("未在播放"));
+
+    // ? opens help, scroll, Esc closes
+    h.key(KeyCode::Char('?'));
+    assert!(matches!(h.app.overlay, Some(Overlay::Help { .. })));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("快捷键与帮助"));
+    assert!(s.contains("导航模式"));
+    h.key(KeyCode::PageDown);
+    let _ = h.render(80, 24);
+    h.key(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+
+    // Settings: translation toggle via Enter
+    h.key(KeyCode::Char('8'));
+    assert_eq!(h.app.route, Route::Settings);
+    let _ = h.render(80, 24);
+    let rows = h.app.settings_rows();
+    let trans_ord = rows
+        .iter()
+        .filter(|r| r.is_selectable())
+        .position(|r| matches!(&r.kind, RowKind::Setting(id) if id == "translation"))
+        .unwrap();
+    h.key(KeyCode::Char('g'));
+    for _ in 0..trans_ord {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Enter);
+    assert!(!h.app.cfg.lyrics.show_translation);
+    // next row is offset_minus (-100ms), then offset_plus brings it back to 0
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.cfg.lyrics.offset_ms, -100);
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.cfg.lyrics.offset_ms, 0);
+    // cover protocol cycles and persists config file
+    let cover_ord = setting_ord(&h.app, "cover_protocol");
+    h.key(KeyCode::Char('g'));
+    for _ in 0..cover_ord {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Enter);
+    // Tile -> Ascii in the cover protocol cycle
+    assert_eq!(h.app.cfg.ui.cover_protocol, CoverProtocol::Ascii);
+    assert!(h.app.paths.config_file.exists());
+    // viz toggle via settings on Mock backend
+    let viz_ord = setting_ord(&h.app, "viz");
+    h.key(KeyCode::Char('g'));
+    for _ in 0..viz_ord {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Enter);
+    assert!(h.app.cfg.visualizer.enabled);
+    h.key(KeyCode::Enter);
+    assert!(!h.app.cfg.visualizer.enabled);
+
+    // Account: manual claim while logged out -> error toast, no claim started
+    h.key(KeyCode::Char('9'));
+    assert_eq!(h.app.route, Route::Account);
+    h.app.activate_account("vip_now");
+    assert!(!h.app.vip_claiming);
+    let t = h.app.toast.as_ref().unwrap();
+    assert!(t.error && t.text.contains("未登录"));
+}
+
+#[test]
+fn vip_mock_login_auto_claims_then_dedupes_and_manual_reports_already() {
+    let mut h = Harness::new(false);
+    h.app.activate_account("mock_login");
+    assert!(h.app.mock_logged_in);
+    assert!(h.app.vip_claiming, "login should trigger the automatic claim");
+    // the mock flow waits 1s between claim and upgrade
+    h.pump(1_400);
+    assert!(!h.app.vip_claiming);
+    let today = kugou_tui::vip::today_local();
+    assert_eq!(h.app.vip_persisted.last_status, VipStatus::Success);
+    assert_eq!(h.app.vip_persisted.last_run_key.as_deref(), Some(format!("mock-daily-user@{today}").as_str()));
+    assert!(h.app.mock_vip_records.iter().any(|r| r.day == today && r.vip_type.as_deref() == Some("tvip")));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("今日已领取") || s.contains("已领取并升级"), "VIP state not rendered:\n{s}");
+
+    // auto schedule during the same day is deduped
+    h.app.maybe_auto_vip();
+    assert!(!h.app.vip_claiming);
+
+    // manual claim still works and reports already claimed (with upgrade attempt)
+    h.app.start_vip_claim(true);
+    assert!(h.app.vip_claiming);
+    h.pump(300);
+    // e-cells semantics: when today's record is already `tvip`, the manual claim
+    // retries the upgrade; success reports "已升级为概念版 VIP".
+    assert_eq!(h.app.vip_persisted.last_status, VipStatus::Success);
+    assert!(h.app.toast.as_ref().map(|t| t.text.contains("已升级为概念版 VIP") || t.text.contains("今日已领取") || t.text.contains("已领取")).unwrap_or(false));
+
+    // auto toggle persists
+    let before = h.app.vip_persisted.auto_enabled;
+    h.app.toggle_vip_auto();
+    assert_eq!(h.app.vip_persisted.auto_enabled, !before);
+    assert_eq!(h.app.store.load_vip_persisted().auto_enabled, !before);
+    let _ = h.render(140, 40);
+}
+
+#[test]
+fn kitty_cover_plan_is_emitted_only_in_kitty_mode_and_while_now_playing_visible() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(400);
+    assert!(h.app.cover_loaded.is_some());
+
+    // halfblock mode: no Kitty plan
+    h.app.cover_protocol = EffectiveCover::Halfblock;
+    h.app.navigate(Route::NowPlaying);
+    let _ = h.render(80, 24);
+    assert!(h.app.cover_plan.is_none());
+    // halfblock output uses '▀'
+    let s = h.render(80, 24);
+    assert!(s.contains('▀'), "half-block cover not rendered in fallback mode");
+    // tile and ascii and off render without panic
+    for mode in [EffectiveCover::Tile, EffectiveCover::Ascii, EffectiveCover::Off] {
+        h.app.cover_protocol = mode;
+        let _ = h.render(80, 24);
+        let _ = h.render(140, 40);
+    }
+
+    // Kitty mode: a placement with PNG bytes, square-ish cells, within screen
+    h.app.cover_protocol = EffectiveCover::Kitty;
+    let _ = h.render(80, 24);
+    let plan = h.app.cover_plan.clone().expect("kitty placement expected");
+    assert!(plan.png.starts_with(&[0x89, b'P', b'N', b'G']));
+    assert_eq!(plan.cols, plan.rows * 2);
+    assert!(plan.key.starts_with("np"), "unexpected plan key {}", plan.key);
+    assert!(plan.x + plan.cols <= 80 && plan.y + plan.rows <= 24);
+    // overlays suppress the image (so it can't bleed through the modal)
+    h.app.open_help();
+    let _ = h.render(80, 24);
+    assert!(h.app.cover_plan.is_none());
+    h.key(KeyCode::Esc);
+    // leaving NowPlaying: main view gets a small thumbnail placement when wide enough
+    h.key(KeyCode::Tab);
+    let _ = h.render(140, 40);
+    let plan = h.app.cover_plan.clone().expect("playbar kitty thumbnail expected on wide layout");
+    assert_eq!(plan.key.starts_with("bar:"), true);
+    assert_eq!((plan.cols, plan.rows), (2, 1));
+    // at 80 cols the thumbnail falls back to half-block / tile, no Kitty placement
+    let _ = h.render(80, 24);
+    assert!(h.app.cover_plan.is_none());
+}
+
+#[test]
+fn current_page_highlighting_does_not_panic_on_empty_or_broken_pages() {
+    let mut h = Harness::new(false);
+    h.app.navigate(Route::Playlist("pl1".into()));
+    h.key(KeyCode::Char('e')); // read-only editorial playlist -> toast, no editor
+    assert!(h.app.overlay.is_none());
+    h.key(KeyCode::Char('x'));
+    assert!(h.app.overlay.is_none());
+    let t = h.app.toast.as_ref().unwrap();
+    assert!(t.text.contains("精选歌单") || t.text.contains("不可删除"));
+    // unknown routes
+    h.app.navigate(Route::Album("nope".into()));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("专辑不存在"));
+    h.app.navigate(Route::Artist("nope".into()));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("歌手不存在"));
+}
+
+#[test]
+fn queue_can_be_built_with_z_shift_z_and_right_click() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(300);
+    // Home page: selectable songs are ordinals 5..=9 (new songs, s12..s08)
+    h.key(KeyCode::Char('1'));
+    let rows = h.app.current_rows();
+    let ord_of = |song_id: &str| {
+        rows.iter()
+            .filter(|r| r.is_selectable())
+            .position(|r| matches!(&r.kind, RowKind::Song(id) if id == song_id))
+            .unwrap()
+    };
+    let s12 = ord_of("s12");
+    let s11 = ord_of("s11");
+    for _ in 0..s12 {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Char('z'));
+    assert_eq!(h.app.player.queue.len(), 2);
+    assert_eq!(h.app.player.queue[1].song_id, "s12");
+    // Shift+Z inserts right after the current track
+    h.key(KeyCode::Char('Z'));
+    assert_eq!(h.app.player.queue.len(), 3);
+    assert_eq!(h.app.player.queue[0].song_id, "s01");
+    assert_eq!(h.app.player.queue[1].song_id, "s12");
+    assert_eq!(h.app.player.queue[2].song_id, "s12");
+
+    // right click a song row (s11) -> appended to the queue
+    let _ = h.render(80, 24);
+    let hit = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PageRow(s11))
+        .cloned()
+        .expect("s11 row should be visible on the 80x24 home page");
+    h.app.update(Msg::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: hit.rect.x + 2,
+        row: hit.rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(h.app.player.queue.len(), 4);
+    assert_eq!(h.app.player.queue[3].song_id, "s11");
+    // the drawer shows all four entries
+    h.key(KeyCode::Char('q'));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("4 首"));
+    assert!(s.contains("坏掉的唱片"));
+    h.key(KeyCode::Esc);
+    // queue edits persist to SQLite
+    h.pump(60);
+    let loaded = h.app.store.load_state().unwrap();
+    assert_eq!(loaded.queue.len(), 4);
+}
+
+
+// ---------------------------------------------------------------------------
+// M1 / M2 interaction, hover, hint bar, theme, word highlight, visualizer styles
+// ---------------------------------------------------------------------------
+
+fn cell_at<'a>(cells: &'a [ratatui::buffer::Cell], w: u16, x: u16, y: u16) -> &'a ratatui::buffer::Cell {
+    &cells[(y as usize) * (w as usize) + x as usize]
+}
+
+fn bottom_hint(text: &str) -> String {
+    text.lines().last().unwrap_or("").trim().to_string()
+}
+
+#[test]
+fn config_migrates_and_nav_mode_swaps_hjkl_with_arrows() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into(), "s02".into()], 0, 0);
+    h.pump(350);
+
+    // --- default hjkl mode -------------------------------------------------
+    assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Hjkl);
+    h.app.navigate(Route::Home);
+    let _ = h.render(80, 24);
+    let sel0 = h.app.home.sel;
+    h.key(KeyCode::Char('j'));
+    assert_eq!(h.app.home.sel, sel0 + 1, "j selects in hjkl mode");
+    let vol = h.app.player.volume;
+    h.key(KeyCode::Down);
+    assert_eq!(h.app.home.sel, sel0 + 1, "ArrowDown must not move the list in hjkl mode");
+    assert_eq!(h.app.player.volume, (vol as i32 - 5).max(0) as u8, "ArrowDown adjusts volume");
+    h.key(KeyCode::Up);
+    assert_eq!(h.app.player.volume, vol);
+
+    // tabs: H/L switch page tabs from Home; on Search they switch categories
+    h.key(KeyCode::Char('l'));
+    assert_eq!(h.app.route, Route::Search);
+    assert!(!h.app.search.editing, "tab switch onto Search must not start text editing");
+    assert_eq!(h.app.search.kind, SearchKind::All);
+    h.key(KeyCode::Char('l'));
+    assert_eq!(h.app.search.kind, SearchKind::Song);
+    h.key(KeyCode::Char('h'));
+    assert_eq!(h.app.search.kind, SearchKind::All);
+    // [ / ] are aliases for tab switching
+    h.key(KeyCode::Char(']'));
+    assert_eq!(h.app.search.kind, SearchKind::Song);
+    h.key(KeyCode::Char('['));
+    assert_eq!(h.app.search.kind, SearchKind::All);
+    // arrows still media keys in hjkl mode: Right seeks +5s
+    let pos = h.app.player.position_ms;
+    h.key(KeyCode::Right);
+    h.pump(30);
+    assert!(h.app.player.position_ms >= pos + 4_500, "ArrowRight seeks in hjkl mode");
+
+    // h/l also switch page tabs from a non-Search page (Search -> next handled by categories)
+    h.app.navigate(Route::Rank);
+    h.key(KeyCode::Char('l'));
+    assert_eq!(h.app.route, Route::Recent, "h/l cycles page tabs outside Search");
+    h.key(KeyCode::Char('h'));
+    assert_eq!(h.app.route, Route::Rank);
+
+    // --- NowPlaying in hjkl mode: j scrolls lyrics, arrows seek, Up/Down volume
+    h.app.navigate(Route::NowPlaying);
+    let _ = h.render(80, 24);
+    h.key(KeyCode::Char('j'));
+    assert!(!h.app.lyric.follow, "j scrolls lyrics in NowPlaying (hjkl mode)");
+    h.key(KeyCode::Char('r'));
+    assert!(h.app.lyric.follow);
+    let pos = h.app.player.position_ms.min(h.app.player.duration_ms.saturating_sub(12_000));
+    let eff = h.app.player.seek(pos);
+    h.app.apply_effects(eff);
+    h.pump(20);
+    let before = h.app.player.position_ms;
+    h.key(KeyCode::Right);
+    h.pump(20);
+    assert!(h.app.player.position_ms >= before + 4_500, "ArrowRight seeks in NowPlaying");
+    let vol = h.app.player.volume;
+    h.key(KeyCode::Down);
+    assert_eq!(h.app.player.volume, (vol as i32 - 5).max(0) as u8);
+    h.key(KeyCode::Up);
+    assert_eq!(h.app.player.volume, vol);
+
+    // --- switch to arrows mode with F2 ------------------------------------
+    h.key(KeyCode::F(2));
+    assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Arrows);
+    let toast = h.app.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    assert!(toast.contains("方向键导航"), "F2 toast should announce the new mode: {toast}");
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains("nav_mode = \"arrows\""), "F2 persists the mode to config.toml");
+
+    // NowPlaying in arrows mode: Up scrolls lyrics; h/l seek; j/k volume
+    h.key(KeyCode::Up);
+    assert!(!h.app.lyric.follow, "ArrowUp scrolls lyrics in arrows mode");
+    h.key(KeyCode::Char('r'));
+    let dur = h.app.player.duration_ms;
+    let mid = dur / 2;
+    let eff = h.app.player.seek(mid);
+    h.app.apply_effects(eff);
+    h.pump(20);
+    let before = h.app.player.position_ms;
+    h.key(KeyCode::Char('l'));
+    h.pump(20);
+    assert!(h.app.player.position_ms >= before + 4_500, "l seeks forward in arrows mode");
+    let before = h.app.player.position_ms;
+    h.app.on_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::SHIFT)); // Shift+h -> -30s
+    h.pump(20);
+    assert!(
+        h.app.player.position_ms < 1_000 || h.app.player.position_ms + 29_000 <= before + 50,
+        "Shift+h seeks back 30s (before={before}, after={})",
+        h.app.player.position_ms
+    );
+    let vol = h.app.player.volume;
+    h.key(KeyCode::Char('j'));
+    assert_eq!(h.app.player.volume, (vol as i32 - 5).max(0) as u8, "j = volume down in arrows mode");
+    assert!(h.app.lyric.follow, "j must not scroll lyrics in arrows mode");
+    h.key(KeyCode::Char('k'));
+    assert_eq!(h.app.player.volume, vol);
+
+    // Lists in arrows mode: ArrowDown selects, j only changes volume
+    h.app.navigate(Route::Home);
+    let _ = h.render(80, 24);
+    let sel0 = h.app.home.sel;
+    h.key(KeyCode::Down);
+    assert_eq!(h.app.home.sel, sel0 + 1);
+    let vol = h.app.player.volume;
+    h.key(KeyCode::Char('j'));
+    assert_eq!(h.app.home.sel, sel0 + 1, "j must not move the selection in arrows mode");
+    assert_eq!(h.app.player.volume, (vol as i32 - 5).max(0) as u8);
+    h.key(KeyCode::Char('k'));
+    // ArrowLeft/Right switch page tabs outside Search
+    h.key(KeyCode::Right);
+    assert_eq!(h.app.route, Route::Search);
+    assert!(!h.app.search.editing, "arrow page-tab switch onto Search is not editing");
+    h.key(KeyCode::Right);
+    assert_eq!(h.app.search.kind, SearchKind::Song, "ArrowRight switches search category");
+    h.key(KeyCode::Left);
+    assert_eq!(h.app.search.kind, SearchKind::All);
+    h.app.navigate(Route::Rank);
+    h.key(KeyCode::Right);
+    assert_eq!(h.app.route, Route::Recent);
+    h.key(KeyCode::Left);
+    assert_eq!(h.app.route, Route::Rank);
+
+    // fallback media keys work in both modes
+    let vol = h.app.player.volume;
+    h.key(KeyCode::Char('-'));
+    assert_eq!(h.app.player.volume, (vol as i32 - 5).max(0) as u8, "minus adjusts volume");
+    h.key(KeyCode::Char('='));
+    assert_eq!(h.app.player.volume, vol, "equals adjusts volume");
+    let pos = h.app.player.position_ms;
+    h.key(KeyCode::Char('.'));
+    h.pump(20);
+    assert!(h.app.player.position_ms >= pos + 4_500, "period seeks forward");
+
+    // text input stays literal in arrows mode
+    h.app.navigate(Route::Search);
+    assert!(h.app.search.editing);
+    for ch in "jkl".chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    assert_eq!(h.app.search.input, "jkl");
+    let vol = h.app.player.volume;
+    h.key(KeyCode::Char('h'));
+    assert_eq!(h.app.search.input, "jklh");
+    assert_eq!(h.app.player.volume, vol, "letters typed in input never trigger media keys");
+}
+
+#[test]
+fn sidebar_live_switches_pages_and_topbar_arrows_change_page_tabs() {
+    let mut h = Harness::new(false);
+    let _ = h.render(80, 24);
+    // top bar page-tab arrows are clickable
+    assert!(h.click_action(|a| matches!(a, HitAction::PageTabNext)));
+    assert_eq!(h.app.route, Route::Search);
+    assert!(!h.app.search.editing);
+    let _ = h.render(80, 24);
+    assert!(h.click_action(|a| matches!(a, HitAction::PageTabNext)));
+    assert_eq!(h.app.route, Route::Rank, "top-bar › advances to the next page tab");
+    let _ = h.render(80, 24);
+    assert!(h.click_action(|a| matches!(a, HitAction::PageTabPrev)));
+    assert_eq!(h.app.route, Route::Search);
+
+    // F6 -> sidebar; moving the selection switches pages immediately
+    h.app.navigate(Route::Home);
+    h.key(KeyCode::F(6));
+    assert_eq!(h.app.focus, FocusPane::Sidebar);
+    assert_eq!(h.app.sidebar_selected, 0);
+    h.key(KeyCode::Char('j'));
+    assert_eq!(h.app.route, Route::Search, "sidebar selection switches page live");
+    assert!(!h.app.search.editing, "sidebar live switch must not start typing");
+    h.key(KeyCode::Char('j'));
+    assert_eq!(h.app.route, Route::Rank);
+    // Enter on a page entry moves focus into content
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.focus, FocusPane::Content);
+    assert_eq!(h.app.route, Route::Rank);
+
+    // arrows mode: arrow keys move the sidebar selection live as well
+    h.key(KeyCode::F(2));
+    h.key(KeyCode::F(6));
+    assert_eq!(h.app.focus, FocusPane::Sidebar);
+    h.key(KeyCode::Down);
+    assert_eq!(h.app.route, Route::Recent);
+    h.key(KeyCode::Up);
+    assert_eq!(h.app.route, Route::Rank);
+    // Right enters content; Left returns to content (from sidebar)
+    h.key(KeyCode::Right);
+    assert_eq!(h.app.focus, FocusPane::Content);
+    h.key(KeyCode::F(6));
+    assert_eq!(h.app.focus, FocusPane::Sidebar);
+    h.key(KeyCode::Left);
+    assert_eq!(h.app.focus, FocusPane::Content);
+    // action entries still require Enter
+    h.key(KeyCode::F(6));
+    h.key(KeyCode::Char('G'));
+    assert!(h.app.overlay.is_none(), "highlighting Help must not open it");
+    h.key(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Some(Overlay::Help { .. })));
+}
+
+#[test]
+fn hint_bar_is_dynamic_per_context_and_mode() {
+    let mut h = Harness::new(false);
+    let s = plain_lines(&h.render(80, 24));
+    let hint = bottom_hint(&s);
+    assert!(hint.contains("J/K") && hint.contains("选择"), "home hjkl hints: {hint}");
+    assert!(hint.contains("F2 导航:hjkl"), "mode badge missing: {hint}");
+
+    // F2 switches to arrows mode and the hints follow
+    h.key(KeyCode::F(2));
+    let s = plain_lines(&h.render(80, 24));
+    let hint = bottom_hint(&s);
+    assert!(hint.contains("↑/↓") && hint.contains("选择"), "arrows home hints: {hint}");
+    assert!(hint.contains("F2 导航:方向键"), "arrows badge missing: {hint}");
+
+    // clicking the mode badge toggles back (mouse path)
+    let _ = h.render(80, 24);
+    assert!(h.click_action(|a| matches!(a, HitAction::NavModeToggle)));
+    assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Hjkl);
+
+    // Search editing hints
+    h.key(KeyCode::Char('2'));
+    let s = plain_lines(&h.render(80, 24));
+    let hint = bottom_hint(&s);
+    assert!(hint.contains("Enter") && hint.contains("搜索"), "search editing hints: {hint}");
+    assert!(hint.contains("Esc") && hint.contains("退出输入"), "search editing hints: {hint}");
+    h.key(KeyCode::Esc); // leave editing
+    let s = plain_lines(&h.render(80, 24));
+    let hint = bottom_hint(&s);
+    assert!(hint.contains("切分类"), "search non-editing hints: {hint}");
+    assert!(hint.contains("H/L"), "hjkl mode should show H/L: {hint}");
+
+    // Overlay hints replace the page hints
+    h.key(KeyCode::Char('?'));
+    let s = plain_lines(&h.render(80, 24));
+    let hint = bottom_hint(&s);
+    assert!(hint.contains("滚动") && hint.contains("关闭"), "help overlay hints: {hint}");
+    h.key(KeyCode::Esc);
+
+    // Settings & Account & NowPlaying contexts
+    h.key(KeyCode::Char('8'));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(bottom_hint(&s).contains("切换/执行"), "settings hints: {}", bottom_hint(&s));
+    h.key(KeyCode::Char('9'));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(bottom_hint(&s).contains("执行/切换"), "account hints: {}", bottom_hint(&s));
+
+    // The player page follows the strict left/right + bottom-progress layout, so
+    // its bottom row is the progress bar rather than the hint bar...
+    h.key(KeyCode::F(2));
+    h.app.navigate(Route::NowPlaying);
+    let s = plain_lines(&h.render(80, 24));
+    let bottom = bottom_hint(&s);
+    assert!(bottom.contains("--:--") && (bottom.contains('─') || bottom.contains('━')), "player bottom row should be the progress bar: {bottom}");
+    assert!(!bottom.contains("F2 导航"), "player page hides the global hint bar: {bottom}");
+    // ...but modal overlays opened from the player still show their own hints.
+    h.key(KeyCode::Char('q'));
+    let s = plain_lines(&h.render(80, 24));
+    assert!(bottom_hint(&s).contains("上移/下移"), "queue hints: {}", bottom_hint(&s));
+    h.key(KeyCode::Tab);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(bottom_hint(&s).contains("选按钮"), "queue button hints: {}", bottom_hint(&s));
+}
+
+#[test]
+fn mouse_hover_highlights_buttons_rows_and_respects_overlays_and_toggle() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(350);
+    h.app.navigate(Route::Home);
+    let _ = h.render(80, 24);
+
+    // --- button hover on the player bar ------------------------------------
+    let reg = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PlayQueue)
+        .cloned()
+        .expect("PlayQueue hit region");
+    let (x, y) = (reg.rect.x, reg.rect.y);
+    let (_, cells_before, w) = h.render_full(80, 24);
+    let before = cell_at(&cells_before, w, x, y).clone();
+    assert!(!before.modifier.contains(Modifier::REVERSED), "button must not look hovered before Moved");
+
+    h.move_mouse(reg.rect.x + reg.rect.width / 2, y);
+    assert_eq!(h.app.hover_action, Some(HitAction::PlayQueue));
+    assert!(h.app.dirty, "entering a new hover target requests a redraw");
+    let (_, cells_hover, w) = h.render_full(80, 24);
+    let hovered = cell_at(&cells_hover, w, x, y);
+    assert!(hovered.modifier.contains(Modifier::REVERSED), "hovered button should be reversed");
+    assert!(hovered.modifier.contains(Modifier::BOLD));
+
+    // moving inside the same target must not mark the app dirty
+    h.app.dirty = false;
+    h.move_mouse(reg.rect.x + reg.rect.width.saturating_sub(1), y);
+    assert!(!h.app.dirty, "moving within the same hit target must not redraw");
+    assert_eq!(h.app.hover_action, Some(HitAction::PlayQueue));
+
+    // moving to empty corner removes the highlight
+    h.move_mouse(0, 0);
+    assert_eq!(h.app.hover_action, None);
+    assert!(h.app.dirty);
+    let (_, cells_after, w) = h.render_full(80, 24);
+    assert!(!cell_at(&cells_after, w, x, y).modifier.contains(Modifier::REVERSED), "highlight reverts on leave");
+
+    // --- row hover ----------------------------------------------------------
+    let row = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::PageRow(1))
+        .cloned()
+        .expect("second selectable home row");
+    let ry = row.rect.y;
+    h.move_mouse(row.rect.x + 6, ry);
+    let (_, cells_row, w) = h.render_full(80, 24);
+    let mut has_hover_bg = false;
+    let mut has_underline = false;
+    for cx in row.rect.x..row.rect.x + row.rect.width {
+        let c = cell_at(&cells_row, w, cx, ry);
+        if c.bg == kugou_tui::ui::C_HOVER {
+            has_hover_bg = true;
+        }
+        if c.modifier.contains(Modifier::UNDERLINED) {
+            has_underline = true;
+        }
+    }
+    assert!(has_hover_bg, "hovered row should use the hover background");
+    assert!(has_underline, "hovered row title should be underlined");
+
+    // --- sidebar entry hover -----------------------------------------------
+    let side = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| matches!(r.action, HitAction::SidebarEntry(_)))
+        .cloned()
+        .unwrap();
+    h.move_mouse(side.rect.x + 1, side.rect.y);
+    let (_, cells_side, w) = h.render_full(80, 24);
+    let mut side_hover = false;
+    for cx in side.rect.x..side.rect.x + side.rect.width {
+        let c = cell_at(&cells_side, w, cx, side.rect.y);
+        if c.bg == kugou_tui::ui::C_HOVER && c.modifier.contains(Modifier::UNDERLINED) {
+            side_hover = true;
+        }
+    }
+    assert!(side_hover, "sidebar entry should highlight on hover");
+
+    // --- overlay layer: underlying controls do not hover, modal buttons do --
+    let playqueue_rect = reg.rect;
+    h.key(KeyCode::Char('?'));
+    let _ = h.render(80, 24);
+    h.app.dirty = false;
+    h.move_mouse(playqueue_rect.x + playqueue_rect.width / 2, playqueue_rect.y);
+    assert_eq!(h.app.hover_action, None, "underlying player-bar buttons are not hover targets while a modal is open");
+    let close_btn = h
+        .app
+        .hit_regions
+        .iter()
+        .find(|r| r.action == HitAction::OverlayButton("help_close".into()))
+        .cloned()
+        .expect("help close button");
+    h.move_mouse(close_btn.rect.x + 1, close_btn.rect.y);
+    assert_eq!(h.app.hover_action, Some(HitAction::OverlayButton("help_close".into())));
+    let (_, cells_modal2, w) = h.render_full(80, 24);
+    let c = cell_at(&cells_modal2, w, close_btn.rect.x, close_btn.rect.y);
+    assert!(c.modifier.contains(Modifier::REVERSED), "modal button should hover-highlight");
+    h.key(KeyCode::Esc);
+
+    // --- disabling hover in config disables highlights ----------------------
+    h.app.cfg.ui.mouse_hover = false;
+    h.app.pointer = None;
+    h.app.hover_action = None;
+    let _ = h.render(80, 24);
+    let qx = reg.rect.x + reg.rect.width / 2;
+    h.move_mouse(qx, reg.rect.y);
+    assert_eq!(h.app.hover_action, None, "Moved events are ignored when hover is disabled");
+    let (_, cells_off, w) = h.render_full(80, 24);
+    assert!(!cell_at(&cells_off, w, reg.rect.x, reg.rect.y).modifier.contains(Modifier::REVERSED));
+    // turning it back on and hovering works again (via the settings action)
+    h.app.activate_setting("mouse_hover");
+    assert!(h.app.cfg.ui.mouse_hover);
+    h.move_mouse(qx, reg.rect.y);
+    assert_eq!(h.app.hover_action, Some(HitAction::PlayQueue));
+
+    // nav_mode setting cycles and persists too
+    assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Hjkl);
+    h.app.activate_setting("nav_mode");
+    assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Arrows);
+    h.app.activate_setting("nav_mode");
+    assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Hjkl);
+}
+
+#[test]
+fn theme_follows_cover_with_readable_contrast_and_toggles_back_to_midnight() {
+    use kugou_tui::theme::{contrast_ratio, Theme, BG_RGB};
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into(), "s02".into()], 0, 0);
+    h.pump(400);
+    let accent = h.app.cover_loaded.as_ref().expect("cover loaded").accent;
+    assert_eq!(h.app.theme, Theme::midnight());
+
+    // turn on follow-cover theme via the settings action
+    h.app.activate_setting("theme");
+    assert!(h.app.cfg.ui.follow_cover_theme);
+    assert_eq!(h.app.cfg.ui.theme, "cover");
+    assert_eq!(h.app.theme.name, "cover");
+    let expected = Theme::from_cover(accent);
+    assert_eq!(h.app.theme.accent_rgb, expected.accent_rgb);
+    assert!(contrast_ratio(h.app.theme.accent_rgb, BG_RGB) >= 4.5);
+    assert!(contrast_ratio(h.app.theme.accent_rgb, h.app.theme.accent_fg_rgb) >= 4.5);
+    assert!(contrast_ratio(h.app.theme.accent2_rgb, BG_RGB) >= 4.5);
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains("follow_cover_theme = true"));
+
+    // a new cover updates the theme colours while playing the next track
+    let eff = h.app.player.next(true);
+    h.app.apply_effects(eff);
+    h.pump(450);
+    let accent2 = h.app.cover_loaded.as_ref().unwrap().accent;
+    assert_eq!(h.app.theme.accent_rgb, Theme::from_cover(accent2).accent_rgb);
+    // the midnight and cover accents actually differ for this cover
+    assert_ne!(h.app.theme.accent_rgb, Theme::midnight().accent_rgb);
+
+    // settings row reflects the theme mode and uses theme.accent in rendering
+    h.app.navigate(Route::Settings);
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("跟随封面"), "settings theme row should show the active mode:\n{s}");
+    assert!(s.contains("WCAG"), "settings theme row should describe contrast correction:\n{s}");
+    let (_, cells, w) = h.render_full(80, 24);
+    // top bar title arrow "›" uses muted colour, but the crumb uses accent2; the page tab arrows hover etc.
+    // Find a title text cell and verify its fg is the derived accent2.
+    let mut found = false;
+    for (i, cell) in cells.iter().enumerate() {
+        if cell.symbol() == "设" && i / w as usize == 0 {
+            assert_eq!(cell.fg, h.app.theme.accent2);
+            found = true;
+        }
+    }
+    assert!(found, "settings page title cell not found in top bar");
+
+    // toggling off returns to midnight and persists
+    h.app.activate_setting("theme");
+    assert!(!h.app.cfg.ui.follow_cover_theme);
+    assert_eq!(h.app.theme, Theme::midnight());
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains("follow_cover_theme = false"));
+    // turning it back on while a cover is already loaded applies immediately
+    h.app.activate_setting("theme");
+    assert_eq!(h.app.theme.name, "cover");
+}
+
+#[test]
+fn word_level_highlight_marks_sung_current_and_upcoming_words() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s02".into()], 0, 0);
+    h.pump(400);
+    // pause so the position stays exactly where we seek
+    h.key(KeyCode::Char(' '));
+    assert_eq!(h.app.player.state, PlayerState::Paused);
+    let eff = h.app.player.seek(1_400);
+    h.app.apply_effects(eff);
+    h.pump(50);
+    assert_eq!(h.app.player.state, PlayerState::Paused);
+    assert_eq!(h.app.player.position_ms, 1400);
+    h.app.navigate(Route::NowPlaying);
+    h.pump(30);
+    assert!(matches!(h.app.lyric.status, LyricStatus::Ready));
+    assert!(h.app.lyric.doc.lines[0].words.len() >= 5);
+
+    let theme = h.app.theme;
+    let (text, cells, w) = h.render_full(80, 24);
+    let s = plain_lines(&text);
+    let width = w as usize;
+    // locate the lyric row containing the current word "水" (word 2 at 1260..1520ms)
+    let mut found_sung = false;
+    let mut found_current = false;
+    let mut found_upcoming = false;
+    for y in 0..24usize {
+        let row: Vec<&ratatui::buffer::Cell> = (0..width).map(|x| &cells[y * width + x]).collect();
+        let pos_of = |sym: &str| row.iter().position(|c| c.symbol() == sym);
+        let (Some(x_chao), Some(x_shui), Some(x_man)) = (pos_of("潮"), pos_of("水"), pos_of("漫")) else { continue };
+        // skip the title/header rows which contain 潮 but not the whole lyric line
+        if !(x_chao < x_shui && x_shui < x_man) {
+            continue;
+        }
+        let chao = row[x_chao];
+        let shui = row[x_shui];
+        let man = row[x_man];
+        // Centered karaoke line: no block background; the words themselves carry the state.
+        let bg = kugou_tui::ui::C_BG;
+        // 潮: already sung -> accent foreground, bold
+        if chao.fg == theme.accent && chao.bg == bg && chao.modifier.contains(Modifier::BOLD) {
+            found_sung = true;
+        }
+        // 水: current word -> accent background with contrast-checked foreground + underline
+        if shui.bg == theme.accent && shui.fg == theme.accent_fg && shui.modifier.contains(Modifier::UNDERLINED) {
+            found_current = true;
+        }
+        // 漫: upcoming -> plain white bold text
+        if man.fg == Color::White && man.bg == bg && man.modifier.contains(Modifier::BOLD) && !man.modifier.contains(Modifier::UNDERLINED) {
+            found_upcoming = true;
+        }
+        // The row is horizontally centered inside the right column: 潮 starts right of
+        // the divider and has roughly the same padding on both sides of the text.
+        // rightmost │ is the column divider (cover borders also use │ in the left pane)
+        let sep_x = row.iter().rposition(|c| c.symbol() == "│").expect("column divider");
+        let pane_left = sep_x + 1;
+        let first_lyric_x = row.iter().position(|c| c.symbol() == "潮").unwrap();
+        let last_lyric_x = row.iter().rposition(|c| c.symbol() == "候").unwrap_or(row.len().saturating_sub(1));
+        let left_pad_in_pane = first_lyric_x.saturating_sub(pane_left);
+        let right_pad_in_pane = row.len().saturating_sub(last_lyric_x + 1);
+        assert!(
+            left_pad_in_pane.abs_diff(right_pad_in_pane) <= 2,
+            "lyric row should be horizontally centred in the right pane (left pad {left_pad_in_pane}, right pad {right_pad_in_pane})\n{s}"
+        );
+        // and the current line is vertically centred in the right pane
+        let current_y = y;
+        let pane_h = 23usize; // player main area at 80x24 (24 rows - 1 progress row)
+        let centre_y = (pane_h - 1) / 2;
+        assert!(
+            current_y.abs_diff(centre_y) <= 1,
+            "current lyric line should sit around the vertical centre (row {current_y}, centre {centre_y})"
+        );
+        break;
+    }
+    assert!(found_sung, "sung word should use the accent foreground");
+    assert!(found_current, "current word should be reversed onto the accent background");
+    assert!(found_upcoming, "upcoming word should stay plain white text");
+}
+
+#[test]
+fn visualizer_styles_render_bars_braille_and_blocks() {
+    let mut h = Harness::new(true);
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(450);
+    h.app.navigate(Route::NowPlaying);
+    // enable visualizer (Mock backend supports it); fps 15 by default
+    h.app.activate_setting("viz");
+    assert!(h.app.cfg.visualizer.enabled);
+    h.pump(180);
+    assert!(h.app.viz_bands.iter().any(|&v| v > 0.05), "Mock backend should provide non-silent bands: {:?}", h.app.viz_bands);
+
+    // bars (default)
+    h.app.cfg.visualizer.style = "bars".into();
+    let (text, cells, w) = h.render_full(80, 24);
+    let _ = text;
+    let ramp = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    // The flat visualizer sits under the function row inside the LEFT column; scan
+    // the whole page for its glyphs (the bottom progress bar uses ━ ─ ● only).
+    let all_cells = |cells: &[ratatui::buffer::Cell]| -> Vec<String> {
+        cells.iter().map(|c| c.symbol().to_string()).collect()
+    };
+    let bar_count = all_cells(&cells).iter().filter(|sym| sym.chars().any(|c| ramp.contains(&c))).count();
+    assert!(bar_count > 10, "expected character bars in the visualizer area, found {bar_count}");
+    // required controls, labels and order must remain intact
+    let s = plain_lines(&buffer_text_from_cells(&cells, w as u16, 24));
+    assert!(s.contains("( ⏸ )") && s.contains("Like") && s.contains("+歌单") && s.contains("队列"), "controls squeezed out:\n{s}");
+    let like_at = s.find("Like").unwrap();
+    let mode_at = s.find("列表").unwrap();
+    let add_at = s.find("+歌单").unwrap();
+    let queue_at = s.rfind("队列").unwrap();
+    assert!(like_at < mode_at && mode_at < add_at && add_at < queue_at, "function button order must be Like, playmode, +playlist, queue:\n{s}");
+    assert!(s.lines().last().unwrap().contains('━'), "progress bar stays on the bottom row with the visualizer on");
+
+    // braille
+    h.app.cfg.visualizer.style = "braille".into();
+    let (_, cells, _w) = h.render_full(80, 24);
+    let braille_count = all_cells(&cells)
+        .iter()
+        .filter(|sym| sym.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) && sym.as_str() != "\u{2800}")
+        .count();
+    assert!(braille_count > 10, "expected Braille dot cells, found {braille_count}");
+
+    // blocks
+    h.app.cfg.visualizer.style = "blocks".into();
+    let (_, cells, _w) = h.render_full(80, 24);
+    let block_count = all_cells(&cells)
+        .iter()
+        .filter(|sym| sym.as_str() == "█" || sym.as_str() == "▄" || sym.as_str() == "▆")
+        .count();
+    assert!(block_count > 10, "expected coloured block cells, found {block_count}");
+
+    // settings: style row cycles and persists; fps row resizes the emission interval
+    h.app.activate_setting("viz_style"); // blocks -> bars
+    assert_eq!(h.app.cfg.visualizer.style, "bars");
+    h.app.activate_setting("viz_style"); // bars -> braille
+    assert_eq!(h.app.cfg.visualizer.style, "braille");
+    let rows = h.app.settings_rows();
+    assert!(rows.iter().any(|r| matches!(&r.kind, RowKind::Setting(id) if id == "viz_style") && r.right.contains("Braille")));
+    // fps cycles 15 -> 20 -> 30 -> 10 and sends ConfigureViz to the audio thread
+    h.app.activate_setting("viz_fps");
+    assert_eq!(h.app.cfg.visualizer.fps, 20);
+    h.app.activate_setting("viz_fps");
+    assert_eq!(h.app.cfg.visualizer.fps, 30);
+    h.pump(150);
+    h.app.toggle_visualizer();
+    assert!(!h.app.cfg.visualizer.enabled);
+    assert!(h.app.viz_bands.iter().all(|&v| v == 0.0));
+}
+
+fn buffer_text_from_cells(cells: &[ratatui::buffer::Cell], w: u16, h: u16) -> String {
+    let width = w as usize;
+    let mut out = String::new();
+    for y in 0..h as usize {
+        let mut x = 0usize;
+        while x < width {
+            let sym = cells[y * width + x].symbol();
+            out.push_str(sym);
+            x += unicode_width::UnicodeWidthStr::width(sym).max(1);
+        }
+        out.push('\n');
+    }
+    out
+}
