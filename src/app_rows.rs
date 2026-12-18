@@ -236,7 +236,7 @@ impl App {
         if self.selection.active && !self.library.favorites.is_empty() {
             let n = self.library.favorites.iter().filter(|id| self.selection.is_selected(id)).count();
             rows.push(PageRow::header(format!(
-                "选择模式 · 已选 {n}/{} 首 · Shift+点击/↑↓ 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出",
+                "选择模式 · 已选 {n}/{} 首 · Ctrl+点击/↑↓ 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出",
                 self.library.favorites.len()
             )));
         }
@@ -280,10 +280,10 @@ impl App {
         ];
         if self.selection.active {
             rows.push(PageRow::header(format!("选择模式 · 已选 {selected_n}/{} 首", p.song_ids.len())));
-            rows.push(PageRow::header("Shift+点击/↑↓ 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出"));
+            rows.push(PageRow::header("Ctrl+点击/↑↓ 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加歌单 · Esc 退出"));
         } else {
             rows.push(PageRow::header(format!(
-                "标签：{} · {} 首{}   [e 编辑 · x 删除 · p 置顶 · Del 移出歌曲 · Shift 多选]",
+                "标签：{} · {} 首{}   [e 编辑 · x 删除 · p 置顶 · Del 移出歌曲 · Ctrl 多选]",
                 if p.tags.is_empty() { "无".into() } else { p.tags.join(" / ") },
                 p.song_ids.len(),
                 if p.is_editable() { "" } else { " · 精选歌单（只读）" }

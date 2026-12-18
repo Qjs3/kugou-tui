@@ -261,7 +261,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
 
     if app.selection.active && app.route_supports_selection() {
         return vec![
-            chip("Shift 点击", "多选"),
+            chip("Ctrl 点击/↑↓", "多选"),
             chip("Ctrl+A", "全选"),
             chip("X/D/M", "移除/下载/加歌单"),
             chip("Esc", "退出"),
@@ -340,7 +340,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
         Route::Favorites => vec![
             chip(v, "选择"),
             chip("Enter", "播放"),
-            chip("Shift", "点击/↑↓ 多选"),
+            chip("Ctrl", "点击/↑↓ 多选"),
             chip("X / Del", "取消收藏"),
             chip("A", "加入歌单"),
             chip(h, "切页签"),
@@ -350,7 +350,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
                 vec![
                     chip(v, "选择"),
                     chip("Enter", "播放"),
-                    chip("Shift", "点击/↑↓ 多选"),
+                    chip("Ctrl", "点击/↑↓ 多选"),
                     chip("E / X / P", "编辑/删除/置顶"),
                     chip("Del", "移出歌单"),
                     chip("A", "加入歌单"),
@@ -360,7 +360,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
                 vec![
                     chip(v, "选择"),
                     chip("Enter", "播放"),
-                    chip("Shift", "点击/↑↓ 多选"),
+                    chip("Ctrl", "点击/↑↓ 多选"),
                     chip(h, "切页签"),
                     chip("Esc", "返回"),
                 ]

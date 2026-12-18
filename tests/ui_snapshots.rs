@@ -2629,8 +2629,8 @@ fn playlist_multi_select_edit_mode_keyboard_mouse_hints_and_confirm_remove() {
     let _ = h.render(80, 24);
     assert!(!h.app.selection.active);
 
-    // Shift+Down enters selection mode and selects the starting row + target row.
-    h.key_mod(KeyCode::Down, KeyModifiers::SHIFT);
+    // Ctrl+Down enters selection mode and selects the starting row + target row.
+    h.key_mod(KeyCode::Down, KeyModifiers::CONTROL);
     assert!(h.app.selection.active);
     assert_eq!(h.app.selection_count(), 2);
     assert!(h.app.selection.is_selected("s01") && h.app.selection.is_selected("s02"));
@@ -2638,17 +2638,19 @@ fn playlist_multi_select_edit_mode_keyboard_mouse_hints_and_confirm_remove() {
     assert!(s.contains("选择模式"), "selection header should be visible:\n{s}");
     assert!(s.contains("[x]") && s.contains("[ ]"), "rows should show checked/unchecked boxes:\n{s}");
     let hint = bottom_hint(&s);
-    for needle in ["Shift", "Ctrl+A", "X/D/M", "移除", "下载", "加歌单", "Esc", "退出"] {
+    for needle in ["Ctrl", "Ctrl+A", "X/D/M", "移除", "下载", "加歌单", "Esc", "退出"] {
         assert!(hint.contains(needle), "selection hint missing {needle:?}: {hint}");
     }
+    assert!(!hint.contains("Shift"), "selection hints must use Ctrl, not Shift: {hint}");
     assert!(!hint.contains("F2 导航"), "selection hint bar should use the badge space for edit keys: {hint}");
 
-    // Shift+J adds the next row.
-    h.key_mod(KeyCode::Char('J'), KeyModifiers::SHIFT);
+    // Ctrl+J adds the next row.
+    h.key_mod(KeyCode::Char('j'), KeyModifiers::CONTROL);
     assert_eq!(h.app.selection_count(), 3);
 
-    // Shift+click row 2 (s02) toggles it off; a plain click while editing
-    // only moves the cursor and never starts playback.
+    // Clicking the checkbox toggles a row; Ctrl+click anywhere on a row also
+    // toggles it. A plain click while editing only moves the cursor and never
+    // starts playback.
     let _ = h.render(80, 24);
     let row_rect = h
         .app
@@ -2659,20 +2661,31 @@ fn playlist_multi_select_edit_mode_keyboard_mouse_hints_and_confirm_remove() {
         .expect("second selectable playlist row");
     h.app.update(Msg::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: row_rect.x + 3,
+        column: row_rect.x + 20,
         row: row_rect.y,
         modifiers: KeyModifiers::NONE,
     }));
-    assert_eq!(h.app.selection_count(), 3, "plain click should not toggle selection");
+    assert_eq!(h.app.selection_count(), 3, "plain click outside the checkbox should not toggle selection");
     assert!(h.app.player.current.is_none(), "plain click in edit mode should not start playback");
+    // Checkbox click (no modifier) toggles s02 off.
     h.app.update(Msg::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: row_rect.x + 3,
         row: row_rect.y,
-        modifiers: KeyModifiers::SHIFT,
+        modifiers: KeyModifiers::NONE,
     }));
     assert_eq!(h.app.selection_count(), 2);
-    assert!(h.app.selection.is_selected("s01") && h.app.selection.is_selected("s03"));
+    assert!(h.app.selection.is_selected("s01") && !h.app.selection.is_selected("s02") && h.app.selection.is_selected("s03"));
+
+    // Ctrl+click anywhere on the row toggles s02 back on.
+    h.app.update(Msg::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: row_rect.x + 20,
+        row: row_rect.y,
+        modifiers: KeyModifiers::CONTROL,
+    }));
+    assert_eq!(h.app.selection_count(), 3);
+    assert!(h.app.selection.is_selected("s02"));
 
     // Ctrl+A selects everything.
     h.key_mod(KeyCode::Char('a'), KeyModifiers::CONTROL);
@@ -2717,8 +2730,8 @@ fn favorites_multi_select_download_add_to_playlist_and_remove_with_confirm() {
     h.app.navigate(Route::Favorites);
     let _ = h.render(80, 24);
 
-    // Shift+Down selects s01 and s02 on Favorites ("我喜欢的音乐").
-    h.key_mod(KeyCode::Down, KeyModifiers::SHIFT);
+    // Ctrl+Down selects s01 and s02 on Favorites ("我喜欢的音乐").
+    h.key_mod(KeyCode::Down, KeyModifiers::CONTROL);
     assert!(h.app.selection.active);
     assert_eq!(h.app.selection_count(), 2);
     let s = plain_lines(&h.render(80, 24));
@@ -2777,7 +2790,7 @@ fn favorites_multi_select_download_add_to_playlist_and_remove_with_confirm() {
     assert!(!h.app.selection.active, "route change exits selection mode");
     let _ = h.render(80, 24);
     h.key(KeyCode::Char('g'));
-    h.key_mod(KeyCode::Down, KeyModifiers::SHIFT);
+    h.key_mod(KeyCode::Down, KeyModifiers::CONTROL);
     assert_eq!(h.app.selection_count(), 2);
 
     // X on Favorites removes selected songs from favorites after confirmation.
@@ -2802,7 +2815,7 @@ fn favorites_multi_select_download_add_to_playlist_and_remove_with_confirm() {
 }
 
 #[test]
-fn selection_mode_shift_navigation_works_in_arrows_mode() {
+fn selection_mode_ctrl_navigation_works_in_arrows_mode() {
     let mut h = Harness::new(false);
     for sid in ["s01", "s02"] {
         h.app.library.toggle_favorite(sid, h.app.store.as_ref()).unwrap();
@@ -2811,7 +2824,7 @@ fn selection_mode_shift_navigation_works_in_arrows_mode() {
     h.key(KeyCode::F(2)); // arrows navigation mode
     assert_eq!(h.app.nav_mode(), kugou_tui::config::NavMode::Arrows);
     let _ = h.render(80, 24);
-    h.key_mod(KeyCode::Down, KeyModifiers::SHIFT);
+    h.key_mod(KeyCode::Down, KeyModifiers::CONTROL);
     assert!(h.app.selection.active);
     assert_eq!(h.app.selection_count(), 2);
     h.key(KeyCode::Esc);

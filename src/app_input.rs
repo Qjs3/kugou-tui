@@ -398,8 +398,8 @@ impl App {
                 self.select_all_current_songs();
                 return true;
             }
-            if let Some(delta) = self.selection_shift_delta(&key) {
-                self.selection_shift_move(delta);
+            if let Some(delta) = self.selection_ctrl_delta(&key) {
+                self.selection_ctrl_move(delta);
                 return true;
             }
             if self.selection.active {
@@ -583,9 +583,11 @@ impl App {
         false
     }
 
-    /// Shift + ↑/↓ / J/K on playlist/Favorites pages: keyboard multi-select.
-    fn selection_shift_delta(&self, key: &KeyEvent) -> Option<i64> {
-        if !key_shift(key) || key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+    /// Ctrl + ↑/↓ / J/K on playlist/Favorites pages: keyboard multi-select.
+    /// Ctrl is used instead of Shift because many terminals reserve Shift for
+    /// text selection / mouse override shortcuts.
+    fn selection_ctrl_delta(&self, key: &KeyEvent) -> Option<i64> {
+        if !key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
             return None;
         }
         match key.code {
@@ -595,7 +597,7 @@ impl App {
         }
     }
 
-    fn selection_shift_move(&mut self, delta: i64) {
+    fn selection_ctrl_move(&mut self, delta: i64) {
         let rows = self.current_rows();
         let count = selectable_count(&rows);
         if count == 0 {
@@ -1924,8 +1926,13 @@ impl App {
                     clamp_list(&mut state, &rows);
                     self.store_list_state(state);
                     if self.route_supports_selection() {
-                        let shift = modifiers.contains(KeyModifiers::SHIFT);
-                        if shift {
+                        let ctrl = modifiers.contains(KeyModifiers::CONTROL);
+                        // Clicking the rendered `[x] / [ ]` checkbox toggles the
+                        // row without any modifier once selection mode is active.
+                        let checkbox_hit = self.selection.active
+                            && col >= region.rect.x.saturating_add(2)
+                            && col < region.rect.x.saturating_add(6);
+                        if ctrl || checkbox_hit {
                             let song_id = selected_row_index(&rows, sel).and_then(|idx| match &rows[idx].kind {
                                 RowKind::Song(id) => Some(id.clone()),
                                 _ => None,

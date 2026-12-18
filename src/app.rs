@@ -3370,7 +3370,7 @@ impl App {
         if !self.selection.active {
             self.selection.active = true;
             self.toast(
-                "选择模式：Shift+点击 / Shift+↑↓ / Shift+J/K 多选 · Ctrl+A 全选 · X 移除 · D 下载 · M 加入歌单 · Esc 退出",
+                "选择模式：Ctrl+点击 / Ctrl+↑↓ / Ctrl+J/K 多选（或点击勾选框） · Ctrl+A 全选 · X 移除 · D 下载 · M 加入歌单 · Esc 退出",
                 false,
             );
         }
@@ -3403,7 +3403,7 @@ impl App {
     pub fn open_add_selected_to_playlist(&mut self) {
         let ids = self.selected_song_ids_in_order();
         if ids.is_empty() {
-            self.toast("请先选择歌曲（Shift+点击 / Shift+↑↓ 或 Ctrl+A）", false);
+            self.toast("请先选择歌曲（Ctrl+点击 / Ctrl+↑↓ 或 Ctrl+A）", false);
             return;
         }
         self.open_add_to_playlist_for(ids);
@@ -3412,7 +3412,7 @@ impl App {
     pub fn download_selected_songs(&mut self) {
         let ids = self.selected_song_ids_in_order();
         if ids.is_empty() {
-            self.toast("请先选择要下载的歌曲（Shift+点击 / Shift+↑↓ 或 Ctrl+A）", false);
+            self.toast("请先选择要下载的歌曲（Ctrl+点击 / Ctrl+↑↓ 或 Ctrl+A）", false);
             return;
         }
         let quality = self.player.quality;
@@ -3452,7 +3452,7 @@ impl App {
     pub fn open_remove_selected_confirm(&mut self) {
         let ids = self.selected_song_ids_in_order();
         if ids.is_empty() {
-            self.toast("请先选择歌曲（Shift+点击 / Shift+↑↓ 或 Ctrl+A）", false);
+            self.toast("请先选择歌曲（Ctrl+点击 / Ctrl+↑↓ 或 Ctrl+A）", false);
             return;
         }
         let n = ids.len();
