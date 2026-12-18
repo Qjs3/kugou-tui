@@ -366,7 +366,7 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     b.plain("│", Style::default().fg(c_border()).bg(c_panel()));
     b.space(1, norm);
 
-    // Page-tab switcher: ‹ previous / next page tab › (same order as digits 1..9)
+    // Page-tab switcher: ‹ previous / next page tab › (same order as digits 1..8)
     let arrow_style = Style::default().fg(c_muted()).bg(c_panel());
     b.click("‹", arrow_style, app, HitAction::PageTabPrev);
     b.space(1, norm);

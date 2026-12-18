@@ -166,10 +166,10 @@ fn main_layout_at_80x24_has_all_shell_regions() {
     let mut h = Harness::new(false);
     let s = plain_lines(&h.render(80, 24));
     assert!(s.contains("发现 · 首页"), "top bar breadcrumb missing:\n{s}");
-    assert!(s.contains("推荐歌单"), "home playlists missing:\n{s}");
-    assert!(s.contains("深夜电台"));
-    assert!(s.contains("新歌速递"));
-    assert!(s.contains("开往南方以南"));
+    assert!(s.contains("每日推荐"), "daily recommendations section missing:\n{s}");
+    assert!(s.contains("最近播放"), "recently played section missing:\n{s}");
+    assert!(s.contains("还没有最近播放"));
+    assert!(!s.contains("推荐歌单") && !s.contains("新歌速递") && !s.contains("排行榜") && !s.contains("分类浏览"), "home must only show daily recommendations + recent plays:\n{s}");
     assert!(s.contains("未在播放"));
     assert!(s.contains("Mock 模拟"));
     assert!(s.contains("列表循环"));
@@ -207,9 +207,8 @@ fn too_small_terminal_shows_guard_without_breaking() {
 fn every_page_renders_at_80x24_and_wide() {
     let mut h = Harness::new(false);
     let routes: Vec<(Route, &[&str])> = vec![
-        (Route::Home, &["推荐歌单", "深夜电台", "新歌速递"]),
+        (Route::Home, &["每日推荐", "最近播放"]),
         (Route::Search, &["热门搜索", "夜航船"]),
-        (Route::Rank, &["飙升榜", "新歌榜"]),
         (Route::Recent, &["还没有播放记录", "最近播放"]),
         (Route::Favorites, &["还没有喜欢的歌曲"]),
         (Route::Downloads, &["下载管理", "下载当前目标歌曲"]),
@@ -217,7 +216,6 @@ fn every_page_renders_at_80x24_and_wide() {
         (Route::Settings, &["外观与封面", "封面协议", "播放模式", "歌词与可视化"]),
         (Route::Account, &["每日 VIP", "立即领取每日 VIP", "登录演示账号"]),
         (Route::Community, &["社区 · 评论与分享", "当前没有正在播放的歌曲"]),
-        (Route::Browse, &["分类浏览", "标签筛选：全部", "排序方式：默认", "歌曲（12）"]),
         (Route::Playlist("pl1".into()), &["深夜电台", "夜航船", "精选歌单"]),
         (Route::Album("al1".into()), &["夜航船", "林深"]),
         (Route::Artist("ar1".into()), &["林深", "热门歌曲", "专辑"]),
@@ -258,7 +256,7 @@ fn sidebar_shows_local_playlists_and_navigation_works_with_keys() {
     h.key(KeyCode::Esc);
     assert!(h.app.overlay.is_none());
     // navigate to Queue via digit shortcut
-    h.key(KeyCode::Char('7'));
+    h.key(KeyCode::Char('6'));
     assert_eq!(h.app.route, Route::Queue);
     h.key(KeyCode::Esc);
     assert!(h.app.route != Route::Queue, "Esc goes back");
@@ -552,7 +550,7 @@ fn queue_page_reorder_remove_and_clear_confirm() {
     let mut h = Harness::new(true);
     h.app.play_songs(vec!["s01".into(), "s02".into(), "s03".into()], 0, 0);
     h.pump(350);
-    h.key(KeyCode::Char('7'));
+    h.key(KeyCode::Char('6'));
     assert_eq!(h.app.route, Route::Queue);
     let _ = h.render(80, 24);
     // selection starts at 0 (current); move it down with Shift+J
@@ -582,6 +580,7 @@ fn add_to_playlist_overlay_and_playlist_editor_via_keyboard() {
     let mut h = Harness::new(true);
     h.app.play_songs(vec!["s01".into()], 0, 0);
     h.pump(350);
+    h.app.navigate(Route::NowPlaying);
     h.app.activate_setting("help"); // close not needed; ensure overlay opens then close
     h.key(KeyCode::Esc);
     let _ = h.render(80, 24);
@@ -690,6 +689,7 @@ fn favorite_edit_operations_rollback_when_store_fails() {
     let mut h = Harness::new(true);
     h.app.play_songs(vec!["s01".into()], 0, 0);
     h.pump(300);
+    h.app.navigate(Route::NowPlaying);
     // Drop the table using a separate connection to the same DB is impossible for in-memory,
     // so verify the rollback path at the Library level (tests/library.rs) and here just the happy path.
     h.key(KeyCode::Char('f'));
@@ -716,7 +716,7 @@ fn help_confirm_and_settings_flows() {
     assert!(h.app.overlay.is_none());
 
     // Settings: translation toggle via Enter
-    h.key(KeyCode::Char('8'));
+    h.key(KeyCode::Char('7'));
     assert_eq!(h.app.route, Route::Settings);
     let _ = h.render(80, 24);
     let rows = h.app.settings_rows();
@@ -763,7 +763,7 @@ fn help_confirm_and_settings_flows() {
     assert!(!h.app.cfg.visualizer.enabled);
 
     // Account: manual claim while logged out -> error toast, no claim started
-    h.key(KeyCode::Char('9'));
+    h.key(KeyCode::Char('8'));
     assert_eq!(h.app.route, Route::Account);
     h.app.activate_account("vip_now");
     assert!(!h.app.vip_claiming);
@@ -878,39 +878,47 @@ fn queue_can_be_built_with_z_shift_z_and_right_click() {
     let mut h = Harness::new(true);
     h.app.play_songs(vec!["s01".into()], 0, 0);
     h.pump(300);
-    // Home page: selectable songs are ordinals 5..=9 (new songs, s12..s08)
+    // Home page lists daily recommendations + recent plays; pick two song rows
+    // other than the currently playing s01.
     h.key(KeyCode::Char('1'));
     let rows = h.app.current_rows();
-    let ord_of = |song_id: &str| {
-        rows.iter()
-            .filter(|r| r.is_selectable())
-            .position(|r| matches!(&r.kind, RowKind::Song(id) if id == song_id))
-            .unwrap()
-    };
-    let s12 = ord_of("s12");
-    let s11 = ord_of("s11");
-    for _ in 0..s12 {
+    let mut picks: Vec<(usize, String)> = Vec::new();
+    let mut ordinal = 0usize;
+    for r in &rows {
+        if r.is_selectable() {
+            if let RowKind::Song(id) = &r.kind {
+                if id != "s01" && !picks.iter().any(|(_, x)| x == id) {
+                    picks.push((ordinal, id.clone()));
+                }
+            }
+            ordinal += 1;
+        }
+    }
+    assert!(picks.len() >= 2, "home should expose song rows for daily/recent");
+    let (first_ord, first_id) = picks[0].clone();
+    let (second_ord, second_id) = picks[1].clone();
+    for _ in 0..first_ord {
         h.key(KeyCode::Char('j'));
     }
     h.key(KeyCode::Char('z'));
     assert_eq!(h.app.player.queue.len(), 2);
-    assert_eq!(h.app.player.queue[1].song_id, "s12");
+    assert_eq!(h.app.player.queue[1].song_id, first_id);
     // Shift+Z inserts right after the current track
     h.key(KeyCode::Char('Z'));
     assert_eq!(h.app.player.queue.len(), 3);
     assert_eq!(h.app.player.queue[0].song_id, "s01");
-    assert_eq!(h.app.player.queue[1].song_id, "s12");
-    assert_eq!(h.app.player.queue[2].song_id, "s12");
+    assert_eq!(h.app.player.queue[1].song_id, first_id);
+    assert_eq!(h.app.player.queue[2].song_id, first_id);
 
-    // right click a song row (s11) -> appended to the queue
+    // right click the second song row -> appended to the queue
     let _ = h.render(80, 24);
     let hit = h
         .app
         .hit_regions
         .iter()
-        .find(|r| r.action == HitAction::PageRow(s11))
+        .find(|r| r.action == HitAction::PageRow(second_ord))
         .cloned()
-        .expect("s11 row should be visible on the 80x24 home page");
+        .expect("second song row should be visible on the 80x24 home page");
     h.app.update(Msg::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Right),
         column: hit.rect.x + 2,
@@ -918,12 +926,12 @@ fn queue_can_be_built_with_z_shift_z_and_right_click() {
         modifiers: KeyModifiers::NONE,
     }));
     assert_eq!(h.app.player.queue.len(), 4);
-    assert_eq!(h.app.player.queue[3].song_id, "s11");
+    assert_eq!(h.app.player.queue[3].song_id, second_id);
     // the drawer shows all four entries
     h.key(KeyCode::Char('q'));
     let s = plain_lines(&h.render(80, 24));
     assert!(s.contains("4 首"));
-    assert!(s.contains("坏掉的唱片"));
+    let _ = second_ord;
     h.key(KeyCode::Esc);
     // queue edits persist to SQLite
     h.pump(60);
@@ -985,11 +993,11 @@ fn config_migrates_and_nav_mode_swaps_hjkl_with_arrows() {
     assert!(h.app.player.position_ms >= pos + 4_500, "ArrowRight seeks in hjkl mode");
 
     // h/l also switch page tabs from a non-Search page (Search -> next handled by categories)
-    h.app.navigate(Route::Rank);
+    h.app.navigate(Route::Recent);
     h.key(KeyCode::Char('l'));
-    assert_eq!(h.app.route, Route::Recent, "h/l cycles page tabs outside Search");
+    assert_eq!(h.app.route, Route::Favorites, "h/l cycles page tabs outside Search");
     h.key(KeyCode::Char('h'));
-    assert_eq!(h.app.route, Route::Rank);
+    assert_eq!(h.app.route, Route::Recent);
 
     // --- NowPlaying in hjkl mode: j scrolls lyrics, arrows seek, Up/Down volume
     h.app.navigate(Route::NowPlaying);
@@ -1067,11 +1075,11 @@ fn config_migrates_and_nav_mode_swaps_hjkl_with_arrows() {
     assert_eq!(h.app.search.kind, SearchKind::Song, "ArrowRight switches search category");
     h.key(KeyCode::Left);
     assert_eq!(h.app.search.kind, SearchKind::All);
-    h.app.navigate(Route::Rank);
+    h.app.navigate(Route::Recent);
     h.key(KeyCode::Right);
-    assert_eq!(h.app.route, Route::Recent);
+    assert_eq!(h.app.route, Route::Favorites);
     h.key(KeyCode::Left);
-    assert_eq!(h.app.route, Route::Rank);
+    assert_eq!(h.app.route, Route::Recent);
 
     // fallback media keys work in both modes
     let vol = h.app.player.volume;
@@ -1107,7 +1115,7 @@ fn sidebar_live_switches_pages_and_topbar_arrows_change_page_tabs() {
     assert!(!h.app.search.editing);
     let _ = h.render(80, 24);
     assert!(h.click_action(|a| matches!(a, HitAction::PageTabNext)));
-    assert_eq!(h.app.route, Route::Rank, "top-bar › advances to the next page tab");
+    assert_eq!(h.app.route, Route::Recent, "top-bar › advances to the next page tab");
     let _ = h.render(80, 24);
     assert!(h.click_action(|a| matches!(a, HitAction::PageTabPrev)));
     assert_eq!(h.app.route, Route::Search);
@@ -1121,24 +1129,24 @@ fn sidebar_live_switches_pages_and_topbar_arrows_change_page_tabs() {
     assert_eq!(h.app.route, Route::Search, "sidebar selection switches page live");
     assert!(!h.app.search.editing, "sidebar live switch must not start typing");
     h.key(KeyCode::Char('j'));
-    assert_eq!(h.app.route, Route::Rank);
+    assert_eq!(h.app.route, Route::Community);
     // Enter on a page entry moves focus into content
     h.key(KeyCode::Enter);
     assert_eq!(h.app.focus, FocusPane::Content);
-    assert_eq!(h.app.route, Route::Rank);
+    assert_eq!(h.app.route, Route::Community);
 
     // arrows mode: arrow keys move the sidebar selection live as well
     h.key(KeyCode::F(2));
     h.key(KeyCode::F(6));
     assert_eq!(h.app.focus, FocusPane::Sidebar);
     h.key(KeyCode::Down);
-    assert_eq!(h.app.route, Route::Community, "sidebar now lists Community after Rank");
+    assert_eq!(h.app.route, Route::Recent, "sidebar now lists Recent after Community");
     h.key(KeyCode::Down);
-    assert_eq!(h.app.route, Route::Browse);
+    assert_eq!(h.app.route, Route::Favorites);
+    h.key(KeyCode::Up);
+    assert_eq!(h.app.route, Route::Recent);
     h.key(KeyCode::Up);
     assert_eq!(h.app.route, Route::Community);
-    h.key(KeyCode::Up);
-    assert_eq!(h.app.route, Route::Rank);
     // Right enters content; Left returns to content (from sidebar)
     h.key(KeyCode::Right);
     assert_eq!(h.app.focus, FocusPane::Content);
@@ -1194,10 +1202,10 @@ fn hint_bar_is_dynamic_per_context_and_mode() {
     h.key(KeyCode::Esc);
 
     // Settings & Account & NowPlaying contexts
-    h.key(KeyCode::Char('8'));
+    h.key(KeyCode::Char('7'));
     let s = plain_lines(&h.render(80, 24));
     assert!(bottom_hint(&s).contains("切换/执行"), "settings hints: {}", bottom_hint(&s));
-    h.key(KeyCode::Char('9'));
+    h.key(KeyCode::Char('8'));
     let s = plain_lines(&h.render(80, 24));
     assert!(bottom_hint(&s).contains("执行/切换"), "account hints: {}", bottom_hint(&s));
 
@@ -1598,6 +1606,7 @@ fn offline_download_flow_completes_plays_without_provider_and_deletes() {
     h.app.play_songs(vec!["s01".into()], 0, 0);
     h.pump(350);
     assert_eq!(h.app.player.state, PlayerState::Playing);
+    h.app.navigate(Route::NowPlaying);
     // Shift+D downloads the current/selected song with the current quality
     h.key(KeyCode::Char('D'));
     assert_eq!(h.app.downloads.len(), 1);
@@ -1614,7 +1623,7 @@ fn offline_download_flow_completes_plays_without_provider_and_deletes() {
     assert_eq!(persisted[0].status, DownloadStatus::Done);
 
     // Downloads page lists the task and the playable action row
-    h.key(KeyCode::Char('6'));
+    h.key(KeyCode::Char('5'));
     assert_eq!(h.app.route, Route::Downloads);
     let s = plain_lines(&h.render(80, 24));
     assert!(s.contains("下载管理"), "downloads page missing:\n{s}");
@@ -1645,12 +1654,13 @@ fn offline_download_flow_completes_plays_without_provider_and_deletes() {
 fn download_can_be_paused_resumed_and_cancelled() {
     let mut h = Harness::new(false);
     h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.app.navigate(Route::NowPlaying);
     h.key(KeyCode::Char('D'));
     assert_eq!(h.app.downloads.len(), 1);
     let task_id = h.app.downloads[0].id.clone();
     // Let a couple of progress events arrive, then pause via C
     h.pump(80);
-    h.key(KeyCode::Char('6'));
+    h.key(KeyCode::Char('5'));
     let _ = h.render(80, 24);
     // select the actual task row (after the action rows)
     let task_ord = h
@@ -2036,74 +2046,63 @@ fn social_comments_likes_follow_share_and_folder_sync() {
 }
 
 #[test]
-fn browse_page_tags_sorting_home_sections_and_similar_songs() {
+fn home_shows_only_daily_recommendations_and_recent_plays_with_rank_browse_tabs_removed() {
     let mut h = Harness::new(false);
-    // B opens Browse
+    // Rank / Browse are no longer top-level tabs or sidebar entries.
+    assert_eq!(kugou_tui::app::PAGE_TABS.len(), 8);
+    assert!(!kugou_tui::app::PAGE_TABS.contains(&Route::Rank));
+    assert!(!kugou_tui::app::PAGE_TABS.contains(&Route::Browse));
+    let sidebar: Vec<String> = h.app.sidebar_entries().into_iter().map(|e| e.label).collect();
+    assert!(!sidebar.iter().any(|l| l == "排行榜" || l == "分类浏览"), "sidebar: {sidebar:?}");
+    // B no longer opens Browse.
     h.key(KeyCode::Char('b'));
-    assert_eq!(h.app.route, Route::Browse);
-    let s = plain_lines(&h.render(80, 24));
-    assert!(s.contains("分类浏览") && s.contains("标签筛选：全部") && s.contains("排序方式：默认"), "browse page missing:\n{s}");
-    assert_eq!(h.app.browse_rows().iter().filter(|r| matches!(r.kind, RowKind::Song(_))).count(), 12);
+    assert_eq!(h.app.route, Route::Home);
 
-    // tag row is selected first: Enter cycles 全部 -> tag0 -> ... -> 全部
-    let tags = h.app.browse_tags();
-    assert!(!tags.is_empty());
-    h.key(KeyCode::Enter);
-    assert_eq!(h.app.browse_tag.as_deref(), Some(tags[0].as_str()));
-    let rows = h.app.browse_rows();
-    let filtered: Vec<&str> = rows.iter().filter_map(|r| if let RowKind::Song(id) = &r.kind { Some(id.as_str()) } else { None }).collect();
-    assert!(!filtered.is_empty() && filtered.len() <= 12);
-    for id in &filtered {
-        assert!(h.app.songs[*id].tags.contains(&tags[0]), "song {id} should carry the active tag");
-    }
-    let s = plain_lines(&h.render(80, 24));
-    assert!(s.contains(&format!("标签筛选：{}", tags[0])), "active tag should be shown:\n{s}");
-    // cycle through all remaining tags and back to 全部
-    for _ in 0..tags.len() {
-        h.key(KeyCode::Enter);
-    }
-    assert!(h.app.browse_tag.is_none());
-    assert_eq!(h.app.browse_rows().iter().filter(|r| matches!(r.kind, RowKind::Song(_))).count(), 12);
-
-    // sort row: Enter cycles 默认 -> 标题 -> 时长 -> 歌手 -> 默认
-    h.key(KeyCode::Char('g'));
-    h.key(KeyCode::Char('j'));
-    h.key(KeyCode::Enter);
-    assert_eq!(h.app.browse_sort, BrowseSort::Title);
-    let ids_title: Vec<String> = h
-        .app
-        .browse_rows()
+    // Home only contains the Daily Recommendations and Recently Played sections.
+    let rows = h.app.home_rows();
+    let headers: Vec<&str> = rows
         .iter()
-        .filter_map(|r| if let RowKind::Song(id) = &r.kind { Some(id.clone()) } else { None })
+        .filter(|r| matches!(r.kind, RowKind::Header))
+        .map(|r| r.title.as_str())
         .collect();
-    let mut expected: Vec<&Song> = h.app.songs.values().collect();
-    expected.sort_by(|a, b| a.title.cmp(&b.title));
-    assert_eq!(ids_title, expected.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
-    h.key(KeyCode::Char('j'));
-    h.key(KeyCode::Char('k')); // move away and back to keep selection on sort row
-    for expected_sort in [BrowseSort::Duration, BrowseSort::Artist, BrowseSort::Default] {
-        h.key(KeyCode::Enter);
-        assert_eq!(h.app.browse_sort, expected_sort);
+    assert_eq!(headers, vec!["每日推荐", "最近播放", "还没有最近播放 · 播放任意歌曲后会自动出现在这里"]);
+    let daily = h.app.daily_recommended_songs(6);
+    assert_eq!(rows.iter().filter(|r| matches!(r.kind, RowKind::Song(_))).count(), 6);
+    assert!(daily.iter().all(|s| s.playable), "daily recommendations should prefer playable songs");
+    // Deterministic within the same day.
+    let daily_again = h.app.daily_recommended_songs(6);
+    assert_eq!(daily.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), daily_again.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+
+    let s = plain_lines(&h.render(80, 24));
+    assert!(s.contains("每日推荐") && s.contains("最近播放"), "{s}");
+    for banned in ["推荐歌单", "新歌速递", "新专辑", "排行榜", "分类浏览", "相似推荐", "探索"] {
+        assert!(!s.contains(banned), "home should not show removed section {banned:?}:\n{s}");
     }
 
-    // Home now offers new albums, a Browse entry row and similar recommendations
-    h.app.navigate(Route::Home);
-    let home = h.app.home_rows();
-    assert!(home.iter().any(|r| r.title.contains("新专辑")));
-    assert!(home.iter().filter(|r| matches!(r.kind, RowKind::Album(_))).count() >= 4);
-    assert!(home.iter().any(|r| matches!(&r.kind, RowKind::Browse(id) if id == "open")));
-    assert!(home.iter().any(|r| r.title.contains("相似推荐")));
-    let similar = h.app.similar_songs("s01", 4);
-    assert!(!similar.is_empty() && similar.len() <= 4);
-    assert!(similar.iter().all(|s| s.id != "s01"));
-    let seed = &h.app.songs["s01"];
-    assert!(similar.iter().all(|s| s.tags.iter().any(|t| seed.tags.contains(t)) || s.artist_ids.iter().any(|a| seed.artist_ids.contains(a)) || (s.album_id.is_some() && s.album_id == seed.album_id)));
+    // Playing a song puts it into the Recently Played section on Home.
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(50);
+    let rows = h.app.home_rows();
+    let recent_header = rows.iter().position(|r| r.title == "最近播放").expect("recent header");
+    assert!(rows[recent_header + 1..].iter().any(|r| matches!(&r.kind, RowKind::Song(id) if id == "s01")));
 
-    // typing 'b' inside the search box must stay literal (does not open Browse)
-    h.app.navigate(Route::Search);
-    h.key(KeyCode::Char('b'));
-    assert_eq!(h.app.search.input, "b");
-    assert_eq!(h.app.route, Route::Search);
+    // New compact digit shortcuts: 3 Recent, 4 Favorites, 5 Downloads, 6 Queue, 7 Settings, 8 Account.
+    h.app.navigate(Route::Home);
+    h.key(KeyCode::Char('3'));
+    assert_eq!(h.app.route, Route::Recent);
+    h.key(KeyCode::Char('4'));
+    assert_eq!(h.app.route, Route::Favorites);
+    h.key(KeyCode::Char('5'));
+    assert_eq!(h.app.route, Route::Downloads);
+    h.key(KeyCode::Char('6'));
+    assert_eq!(h.app.route, Route::Queue);
+    h.key(KeyCode::Char('7'));
+    assert_eq!(h.app.route, Route::Settings);
+    h.key(KeyCode::Char('8'));
+    assert_eq!(h.app.route, Route::Account);
+    // H/L cycle skips the removed Rank/Browse tabs: Account wraps to Home.
+    h.key(KeyCode::Char('l'));
+    assert_eq!(h.app.route, Route::Home);
 }
 
 #[test]
@@ -2146,7 +2145,7 @@ fn quality_switch_reloads_same_track_at_same_position_without_duplicate_recent()
 #[test]
 fn settings_text_input_and_restart_settings_work() {
     let mut h = Harness::new(false);
-    h.key(KeyCode::Char('8'));
+    h.key(KeyCode::Char('7'));
     // Open the text input for the custom sync URL and type a value.
     h.app.activate_setting("sync_url");
     assert!(matches!(h.app.overlay, Some(Overlay::SettingInput(_))));
@@ -2297,7 +2296,7 @@ fn dynamic_theme_applies_material_palette_to_whole_interface() {
 #[test]
 fn settings_has_dedicated_debug_section() {
     let mut h = Harness::new(false);
-    h.key(KeyCode::Char('8'));
+    h.key(KeyCode::Char('7'));
     let rows = h.app.settings_rows();
     let debug_idx = rows
         .iter()
@@ -2457,7 +2456,7 @@ fn taller_bars_and_larger_prev_next_click_targets() {
 #[test]
 fn setting_choice_popup_border_is_complete() {
     let mut h = Harness::new(false);
-    h.key(KeyCode::Char('8'));
+    h.key(KeyCode::Char('7'));
     h.app.open_setting_choice("viz_style");
     let (_, cells, w) = h.render_full(80, 24);
     let sym = |x: u16, y: u16| cell_at(&cells, w, x, y).symbol().to_string();
@@ -2496,7 +2495,7 @@ fn popup_clears_wide_chars_at_its_side_margins_across_widths() {
     // immediately outside the left/right border columns and draw all edges.
     for width in 80u16..=96 {
         let mut h = Harness::new(false);
-        h.key(KeyCode::Char('8'));
+        h.key(KeyCode::Char('7'));
         h.app.open_setting_choice("viz_style");
         let (_, cells, w) = h.render_full(width, 24);
         let sym = |x: u16, y: u16| cell_at(&cells, w, x, y).symbol().to_string();

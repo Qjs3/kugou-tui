@@ -754,7 +754,7 @@ impl App {
             return;
         }
 
-        // Quick nav digits 1..9 still jump directly to top-level pages.
+        // Quick nav digits 1..8 jump directly to the top-level page tabs.
         if let KeyCode::Char(c) = key.code {
             if !shift && !ctrl && !alt {
                 let quick = match c {
@@ -766,7 +766,6 @@ impl App {
                     '6' => Some(5),
                     '7' => Some(6),
                     '8' => Some(7),
-                    '9' => Some(8),
                     _ => None,
                 };
                 if let Some(idx) = quick {
@@ -777,18 +776,10 @@ impl App {
             }
         }
 
-        // P1/P2 page shortcuts: B = Browse, Shift+C = Community (captured by inputs/overlays earlier).
-        if !ctrl && !alt {
-            if key.code == KeyCode::Char('b') {
-                self.focus = FocusPane::Content;
-                self.navigate(Route::Browse);
-                return;
-            }
-            if key.code == KeyCode::Char('C') {
-                self.focus = FocusPane::Content;
-                self.navigate(Route::Community);
-                return;
-            }
+        // Shift+C = Community (captured by inputs/overlays earlier).
+        if !ctrl && !alt && key.code == KeyCode::Char('C') {
+            self.focus = FocusPane::Content;
+            self.navigate(Route::Community);
         }
 
         // Remaining global player keymap (mnemonic keys, unchanged by nav mode).

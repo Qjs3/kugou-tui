@@ -118,11 +118,11 @@ pub enum HoverLayer {
     Overlay,
 }
 
-/// Top-level page tabs, in the same order as the `1..9` quick-nav shortcuts.
-pub const PAGE_TABS: [Route; 9] = [
+/// Top-level page tabs, in the same order as the `1..8` quick-nav shortcuts.
+/// Rank and Browse are intentionally not exposed as top-level tabs.
+pub const PAGE_TABS: [Route; 8] = [
     Route::Home,
     Route::Search,
-    Route::Rank,
     Route::Recent,
     Route::Favorites,
     Route::Downloads,
@@ -150,13 +150,12 @@ pub fn primary_tab_index(route: &Route) -> Option<usize> {
     match route {
         Route::Home => Some(0),
         Route::Search => Some(1),
-        Route::Rank => Some(2),
-        Route::Recent => Some(3),
-        Route::Favorites => Some(4),
-        Route::Downloads => Some(5),
-        Route::Queue => Some(6),
-        Route::Settings => Some(7),
-        Route::Account => Some(8),
+        Route::Recent => Some(2),
+        Route::Favorites => Some(3),
+        Route::Downloads => Some(4),
+        Route::Queue => Some(5),
+        Route::Settings => Some(6),
+        Route::Account => Some(7),
         _ => None,
     }
 }

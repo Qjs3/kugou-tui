@@ -17,9 +17,7 @@ impl App {
         let mut out = vec![
             SidebarEntry { kind: SidebarKind::Nav(Route::Home), icon: "◆", label: "发现 / 首页".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Search), icon: "⌕", label: "搜索".into(), header: false, local_playlist: false },
-            SidebarEntry { kind: SidebarKind::Nav(Route::Rank), icon: "♛", label: "排行榜".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Community), icon: "💬", label: "社区 / 评论".into(), header: false, local_playlist: false },
-            SidebarEntry { kind: SidebarKind::Nav(Route::Browse), icon: "🏷", label: "分类浏览".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Recent), icon: "◷", label: "最近播放".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Favorites), icon: "♥", label: "我的收藏".into(), header: false, local_playlist: false },
             SidebarEntry { kind: SidebarKind::Nav(Route::Downloads), icon: "↓", label: "下载管理".into(), header: false, local_playlist: false },
@@ -132,74 +130,51 @@ impl App {
         ))
     }
 
+    /// Deterministic per-day recommendation list (stable for a local calendar
+    /// day, rotates as the date changes), drawn from the playable catalogue.
+    pub fn daily_recommended_songs(&self, limit: usize) -> Vec<Song> {
+        let day = crate::vip::today_local();
+        let hash = |text: &str| -> u64 {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in text.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h
+        };
+        let mut songs: Vec<Song> = self.songs.values().filter(|s| s.playable).cloned().collect();
+        if songs.is_empty() {
+            songs = self.songs.values().cloned().collect();
+        }
+        songs.sort_by(|a, b| {
+            let ka = format!("{day}:{}", a.id);
+            let kb = format!("{day}:{}", b.id);
+            hash(&ka).cmp(&hash(&kb)).then_with(|| a.id.cmp(&b.id))
+        });
+        songs.truncate(limit);
+        songs
+    }
+
+    /// Discovery/home page: only the two requested sections — Daily
+    /// Recommendations and Recently Played.
     pub fn home_rows(&self) -> Vec<PageRow> {
         let mut rows = Vec::new();
-        if self.songs.is_empty() {
-            rows.push(PageRow::header("在线模式 · 酷狗音乐"));
-            rows.push(PageRow::header("按 / 搜索线上歌曲：输入歌名 / 歌手 / 专辑关键词，Enter 搜索，再 Enter 播放"));
-            rows.push(PageRow::header("登录：按 0 直接显示酷狗登录二维码 → 打开酷狗 App 扫一扫并确认（或 9 进入账号页）"));
-            rows.push(PageRow::header("提示：VIP / 付费歌曲需要登录并具备相应权益；每日 VIP 可在账号页领取"));
-            rows.push(PageRow::header("已自动同步酷狗云端「我喜欢」与自建歌单；在线专辑/歌手/榜单接口可按需扩展"));
-            return rows;
-        }
-        rows.push(PageRow::header("推荐歌单"));
-        let mut playlists = self.all_playlists();
-        playlists.sort_by(|a, b| b.pinned.cmp(&a.pinned));
-        for p in &playlists {
-            rows.push(PageRow::selectable(
-                RowKind::Playlist(p.id.clone()),
-                format!("{}  {}", p.emoji, p.name),
-                format!("{} 首 · {}", p.song_ids.len(), if p.description.is_empty() { "暂无简介" } else { &p.description }),
-                if p.pinned { format!("置顶 · {}", p.tags.join(" ")) } else { p.tags.join(" ") },
-            ));
-        }
-        rows.push(PageRow::header("新歌速递"));
-        let mut new_songs: Vec<&Song> = self.songs.values().collect();
-        new_songs.sort_by(|a, b| b.id.cmp(&a.id));
-        for s in new_songs.into_iter().take(5) {
-            if let Some(r) = self.song_row(&s.id, None) {
-                rows.push(r);
+        rows.push(PageRow::header("每日推荐"));
+        let daily = self.daily_recommended_songs(6);
+        if daily.is_empty() {
+            rows.push(PageRow::header("暂无推荐歌曲 · 按 / 搜索线上歌曲开始播放"));
+        } else {
+            for s in &daily {
+                if let Some(row) = self.song_row(&s.id, None) {
+                    rows.push(row);
+                }
             }
         }
-        rows.push(PageRow::header("新专辑"));
-        let mut albums: Vec<&Album> = self.albums.values().collect();
-        albums.sort_by(|a, b| b.release_date.cmp(&a.release_date).then(a.name.cmp(&b.name)));
-        for al in albums.into_iter().take(4) {
-            let names: Vec<&str> = al.artist_ids.iter().filter_map(|id| self.artists.get(id).map(|a| a.name.as_str())).collect();
-            rows.push(PageRow::selectable(
-                RowKind::Album(al.id.clone()),
-                format!("💿  {}", al.name),
-                format!("{} · {} 首", names.join(" / "), al.song_ids.len()),
-                al.release_date.clone().unwrap_or_default(),
-            ));
-        }
-        rows.push(PageRow::header("排行榜"));
-        for c in &self.charts {
-            rows.push(PageRow::selectable(
-                RowKind::Chart(c.id.clone()),
-                format!("♛  {}", c.name),
-                c.description.clone(),
-                format!("{} 首", c.song_ids.len()),
-            ));
-        }
-        rows.push(PageRow::header("相似推荐"));
-        let seed = self.player.current_song_id().map(str::to_owned).unwrap_or_else(|| "s01".into());
-        for s in self.similar_songs(&seed, 4) {
-            if let Some(r) = self.song_row(&s.id, None) {
-                rows.push(r);
-            }
-        }
-        rows.push(PageRow::header("探索"));
-        rows.push(PageRow::selectable(
-            RowKind::Browse("open".into()),
-            "🏷  分类浏览 · 标签筛选与排序",
-            "按标签过滤歌曲，并按默认 / 标题 / 时长 / 歌手排序；也可以按 B 进入",
-            "Enter".to_string(),
-        ));
-        let recent: Vec<&RecentEntry> = self.library.recent.iter().take(4).collect();
-        if !recent.is_empty() {
-            rows.push(PageRow::header("最近播放"));
-            for r in recent {
+        rows.push(PageRow::header("最近播放"));
+        if self.library.recent.is_empty() {
+            rows.push(PageRow::header("还没有最近播放 · 播放任意歌曲后会自动出现在这里"));
+        } else {
+            for r in self.library.recent.iter().take(8) {
                 if let Some(row) = self.song_row(&r.song_id, None) {
                     rows.push(row);
                 }
