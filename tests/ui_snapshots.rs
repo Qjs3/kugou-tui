@@ -2311,3 +2311,37 @@ fn taller_bars_and_larger_prev_next_click_targets() {
         assert_eq!(r.rect.width, 3, "NowPlaying {action:?} click target should be 3 cells wide");
     }
 }
+
+#[test]
+fn setting_choice_popup_border_is_complete() {
+    let mut h = Harness::new(false);
+    h.key(KeyCode::Char('8'));
+    h.app.open_setting_choice("viz_style");
+    let (_, cells, w) = h.render_full(80, 24);
+    let sym = |x: u16, y: u16| cell_at(&cells, w, x, y).symbol().to_string();
+    let mut corner = None;
+    for y in 0..24 {
+        for x in 0..w {
+            if sym(x, y) == "┌" {
+                corner = Some((x, y));
+                break;
+            }
+        }
+        if corner.is_some() {
+            break;
+        }
+    }
+    let (left, top) = corner.expect("popup top-left corner");
+    let right = (left..w).find(|&x| sym(x, top) == "┐").expect("popup top-right corner");
+    let mut bottom = None;
+    for y in (top + 1)..24 {
+        if sym(left, y) == "└" {
+            assert_eq!(sym(right, y), "┘", "bottom-right corner missing");
+            bottom = Some(y);
+            break;
+        }
+        assert_eq!(sym(left, y), "│", "left border missing at ({left},{y})");
+        assert_eq!(sym(right, y), "│", "right border missing at ({right},{y})");
+    }
+    assert!(bottom.map(|b| b > top + 3).unwrap_or(false), "popup bottom border not found");
+}

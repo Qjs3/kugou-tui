@@ -10,9 +10,10 @@ use crossterm::execute;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Rect;
 use ratatui::Terminal;
 
-use crate::app::{App, Msg, ResolvedAudio};
+use crate::app::{App, Msg, Overlay, ResolvedAudio};
 use crate::audio::mock::MockAudioBackend;
 use crate::audio::mpv::MpvBackend;
 use crate::audio::{spawn_audio_backend, AudioBackend, AudioEvent, AudioHandle};
@@ -36,6 +37,40 @@ impl Drop for TerminalGuard {
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
     }
+}
+
+/// Signature of the currently open overlay type/stage. When it changes we
+/// force a full-screen repaint so wide CJK characters from the previous frame
+/// cannot leave stale/partial cells (e.g. a missing popup frame edge) in the
+/// terminal's incremental diff.
+fn overlay_signature(app: &App) -> u16 {
+    match &app.overlay {
+        None => 0,
+        Some(Overlay::Help { .. }) => 1,
+        Some(Overlay::Confirm { .. }) => 2,
+        Some(Overlay::AddToPlaylist(_)) => 3,
+        Some(Overlay::PlaylistEditor(_)) => 4,
+        Some(Overlay::Queue(_)) => 5,
+        Some(Overlay::Login(st)) => match st.stage {
+            crate::app::LoginStage::Menu => 6,
+            crate::app::LoginStage::Qr => 7,
+            crate::app::LoginStage::Sms => 8,
+            crate::app::LoginStage::Email => 9,
+            crate::app::LoginStage::Profile => 10,
+        },
+        Some(Overlay::CommentEditor(_)) => 14,
+        Some(Overlay::Share(_)) => 15,
+        Some(Overlay::SettingInput(_)) => 16,
+        Some(Overlay::SettingChoice(_)) => 17,
+    }
+}
+
+/// Force a safe full repaint without issuing cursor-position (DSR) queries:
+/// `Terminal::resize` with the current size sends Clear(All) and resets the
+/// previous buffer, so the next draw emits every cell from scratch.
+fn force_full_repaint<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result<(), B::Error> {
+    let size = terminal.size()?;
+    terminal.resize(Rect::new(0, 0, size.width, size.height))
 }
 
 pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
@@ -145,6 +180,8 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
     let mut compositor = KittyCompositor::new();
     let mut last_tick = Instant::now();
     let mut force_cover_reemit = false;
+    let mut last_overlay_sig = overlay_signature(&app);
+    let mut last_theme = app.theme;
 
     let result = (|| -> Result<(), String> {
         loop {
@@ -180,6 +217,17 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
                 break;
             }
             if app.dirty || got {
+                let overlay_sig = overlay_signature(&app);
+                let theme_changed = app.theme != last_theme;
+                last_theme = app.theme;
+                if overlay_sig != last_overlay_sig || theme_changed {
+                    last_overlay_sig = overlay_sig;
+                    // Opening/closing/switching an overlay (or changing the dynamic
+                    // MD3 palette) redraws every cell from scratch, avoiding stale
+                    // box edges when CJK wide characters from the underlying page
+                    // are replaced.
+                    let _ = force_full_repaint(&mut terminal);
+                }
                 terminal.draw(|frame| crate::ui::render(frame, &mut app)).map_err(|e| format!("绘制失败: {e}"))?;
                 if force_cover_reemit {
                     force_cover_reemit = false;
