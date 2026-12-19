@@ -56,6 +56,7 @@ pub enum Msg {
     VipDone { identity: String, today: String, result: VipClaimResult, mock_records: Option<Vec<VipRecord>> },
     CloudSyncDone(Result<CloudSyncOutcome, String>),
     CloudOpDone(CloudOpOutcome),
+    DailyRecsDone { date: String, request_id: u64, result: Result<Vec<Song>, String> },
 }
 
 // ---------------------------------------------------------------------------
@@ -609,6 +610,13 @@ pub struct App {
     pub auth_backend: Arc<dyn AuthBackend>,
     pub last_sync_at: Option<i64>,
     pub last_sync_msg: Option<String>,
+    /// Daily recommendations (ids in display order), fetched from the
+    /// provider (Kugou Concept online endpoint / Mock offline fallback).
+    pub daily_recs: Vec<String>,
+    pub daily_recs_date: String,
+    pub daily_recs_loading: bool,
+    pub daily_recs_req: u64,
+    pub daily_recs_error: Option<String>,
     pub browse_tag: Option<String>,
     pub browse_sort: BrowseSort,
     pub qr_polling: bool,
@@ -860,6 +868,11 @@ impl App {
             auth_backend,
             last_sync_at,
             last_sync_msg,
+            daily_recs: Vec::new(),
+            daily_recs_date: String::new(),
+            daily_recs_loading: false,
+            daily_recs_req: 0,
+            daily_recs_error: None,
             browse_tag: None,
             browse_sort: BrowseSort::Default,
             qr_polling: false,
@@ -973,6 +986,8 @@ impl App {
             app.toast(notice, false);
         }
         app.maybe_auto_vip();
+        app.load_daily_recs_cache();
+        app.refresh_daily_recs();
         app.refresh_sidebar_preview();
         app.dirty = true;
         app
@@ -1405,6 +1420,7 @@ impl App {
             Msg::VipDone { identity, today, result, mock_records } => self.on_vip_done(identity, today, result, mock_records),
             Msg::CloudSyncDone(res) => self.on_cloud_sync_done(res),
             Msg::CloudOpDone(out) => self.on_cloud_op_done(out),
+            Msg::DailyRecsDone { date, request_id, result } => self.on_daily_recs_done(date, request_id, result),
         }
         if !is_spectrum {
             self.refresh_sidebar_preview();
@@ -2241,6 +2257,125 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
+    // Daily recommendations (Kugou Concept online endpoint / Mock fallback)
+    // -----------------------------------------------------------------------
+
+    fn load_daily_recs_cache(&mut self) {
+        let today = crate::vip::today_local();
+        self.daily_recs_date = today.clone();
+        let raw = match self.store.get_meta("daily_recs") {
+            Ok(Some(v)) => v,
+            _ => return,
+        };
+        #[derive(serde::Deserialize)]
+        struct Cache {
+            #[serde(default)]
+            date: String,
+            #[serde(default)]
+            provider: String,
+            #[serde(default)]
+            ids: Vec<String>,
+        }
+        let Ok(cache) = serde_json::from_str::<Cache>(&raw) else { return };
+        if cache.date == today && cache.provider == self.provider_id {
+            let existing: Vec<String> = cache.ids.into_iter().filter(|id| self.songs.contains_key(id)).collect();
+            if !existing.is_empty() {
+                self.daily_recs = existing;
+                self.daily_recs_date = cache.date;
+            }
+        }
+    }
+
+    fn persist_daily_recs(&self) {
+        #[derive(serde::Serialize)]
+        struct Cache<'a> {
+            date: &'a str,
+            provider: &'a str,
+            ids: &'a [String],
+        }
+        let cache = Cache { date: &self.daily_recs_date, provider: &self.provider_id, ids: &self.daily_recs };
+        if let Ok(json) = serde_json::to_string(&cache) {
+            if let Err(e) = self.store.set_meta("daily_recs", &json) {
+                tracing::warn!("persist daily recs failed: {e}");
+            }
+        }
+    }
+
+    /// Fetch the daily recommendation list asynchronously. For the online
+    /// provider this calls the Kugou Concept `/everyday_song_recommend` API.
+    pub fn refresh_daily_recs(&mut self) {
+        self.daily_recs_req = self.daily_recs_req.wrapping_add(1);
+        let request_id = self.daily_recs_req;
+        self.daily_recs_loading = true;
+        self.daily_recs_error = None;
+        self.dirty = true;
+        let provider = self.provider.clone();
+        let tx = self.msg_tx.clone();
+        let date = crate::vip::today_local();
+        thread::spawn(move || {
+            let result = provider.everyday_recommend().map_err(|e| e.to_string());
+            let _ = tx.send(Msg::DailyRecsDone { date, request_id, result });
+        });
+    }
+
+    fn on_daily_recs_done(&mut self, date: String, request_id: u64, result: Result<Vec<Song>, String>) {
+        if request_id != self.daily_recs_req {
+            return; // stale response (e.g. anonymous fetch finished after login refresh)
+        }
+        self.daily_recs_loading = false;
+        let today = crate::vip::today_local();
+        if date != today {
+            return;
+        }
+        match result {
+            Ok(songs) => {
+                let mut ids: Vec<String> = Vec::new();
+                let mut online_batch: Vec<Song> = Vec::new();
+                for song in songs {
+                    if ids.contains(&song.id) {
+                        continue;
+                    }
+                    ids.push(song.id.clone());
+                    self.player.register_song(&song.id, song.duration_ms);
+                    if self.cfg.provider.kind == ProviderKind::Kugou {
+                        online_batch.push(song.clone());
+                    }
+                    self.songs.insert(song.id.clone(), song);
+                }
+                if !ids.is_empty() {
+                    self.daily_recs = ids;
+                    self.daily_recs_date = date;
+                    self.daily_recs_error = None;
+                    if !online_batch.is_empty() {
+                        if let Err(e) = self.store.save_songs(&online_batch) {
+                            tracing::warn!("save daily recommendation songs failed: {e}");
+                        }
+                    }
+                    self.persist_daily_recs();
+                } else {
+                    if self.daily_recs_date != date {
+                        self.daily_recs.clear();
+                        self.daily_recs_date = date;
+                    }
+                    self.daily_recs_error = Some(if self.cfg.provider.kind == ProviderKind::Kugou {
+                        "酷狗概念版每日推荐返回空列表".into()
+                    } else {
+                        "暂无每日推荐".into()
+                    });
+                }
+            }
+            Err(e) => {
+                if self.daily_recs_date != today {
+                    self.daily_recs.clear();
+                    self.daily_recs_date = today;
+                }
+                self.daily_recs_error = Some(e);
+            }
+        }
+        self.dirty = true;
+    }
+
+    // -----------------------------------------------------------------------
     // Search
     // -----------------------------------------------------------------------
 
@@ -2560,6 +2695,7 @@ impl App {
         self.qr_polling = false;
         self.toast(toast_msg.to_string(), false);
         self.maybe_auto_vip();
+        self.refresh_daily_recs();
     }
 
     pub fn logout_auth(&mut self) {
@@ -2580,6 +2716,7 @@ impl App {
         self.persist_auth();
         self.overlay = None;
         self.toast(if real { "已退出酷狗登录并清除本地会话文件（收藏/歌单/下载不受影响）" } else { "已退出登录（本地收藏、歌单与下载不受影响）" }, false);
+        self.refresh_daily_recs();
     }
 
     pub fn open_login_overlay(&mut self) {

@@ -317,6 +317,14 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
             chip("Enter", "播放"),
             chip(h, "切页签"),
         ],
+        Route::Home => vec![
+            chip(v, "选择"),
+            chip("Enter", "播放"),
+            chip("r", "刷新每日推荐"),
+            chip(h, "切页签"),
+            chip("/", "搜索"),
+            chip("?", "帮助"),
+        ],
         Route::Settings => vec![
             chip(v, "选择"),
             chip("Enter", "切换/执行"),

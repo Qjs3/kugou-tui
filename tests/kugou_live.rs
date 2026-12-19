@@ -190,3 +190,17 @@ fn live_cloud_create_add_remove_delete_roundtrip() {
     assert!(gone, "temp playlist still present");
     println!("delete ok; temp playlist cleaned up");
 }
+
+#[test]
+#[ignore]
+fn live_concept_daily_recommend() {
+    let p = KugouProvider::new(KugouSession::default());
+    let songs = p.everyday_recommend().expect("live concept daily recommend");
+    println!("daily songs: {}", songs.len());
+    for s in songs.iter().take(5) {
+        println!("  {} | {} | {:?} | {}ms | cover={:?}", s.id, s.title, s.display_artists, s.duration_ms, s.cover);
+    }
+    assert!(!songs.is_empty(), "expected daily recommendations");
+    assert!(songs.len() >= 6, "expected a batch of daily recommendations");
+    assert!(songs.iter().all(|s| !s.title.is_empty() && !s.display_artists.is_empty()));
+}

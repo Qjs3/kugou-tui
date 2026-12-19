@@ -130,44 +130,34 @@ impl App {
         ))
     }
 
-    /// Deterministic per-day recommendation list (stable for a local calendar
-    /// day, rotates as the date changes), drawn from the playable catalogue.
-    pub fn daily_recommended_songs(&self, limit: usize) -> Vec<Song> {
-        let day = crate::vip::today_local();
-        let hash = |text: &str| -> u64 {
-            let mut h: u64 = 0xcbf29ce484222325;
-            for b in text.bytes() {
-                h ^= b as u64;
-                h = h.wrapping_mul(0x100000001b3);
-            }
-            h
-        };
-        let mut songs: Vec<Song> = self.songs.values().filter(|s| s.playable).cloned().collect();
-        if songs.is_empty() {
-            songs = self.songs.values().cloned().collect();
-        }
-        songs.sort_by(|a, b| {
-            let ka = format!("{day}:{}", a.id);
-            let kb = format!("{day}:{}", b.id);
-            hash(&ka).cmp(&hash(&kb)).then_with(|| a.id.cmp(&b.id))
-        });
-        songs.truncate(limit);
-        songs
-    }
-
     /// Discovery/home page: only the two requested sections — Daily
-    /// Recommendations and Recently Played.
+    /// Recommendations (from Kugou Concept online endpoint / Mock fallback)
+    /// and Recently Played.
     pub fn home_rows(&self) -> Vec<PageRow> {
         let mut rows = Vec::new();
         rows.push(PageRow::header("每日推荐"));
-        let daily = self.daily_recommended_songs(6);
-        if daily.is_empty() {
-            rows.push(PageRow::header("暂无推荐歌曲 · 按 / 搜索线上歌曲开始播放"));
+        if self.daily_recs.is_empty() {
+            if self.daily_recs_loading {
+                let text = if self.cfg.provider.kind == ProviderKind::Kugou {
+                    "正在从酷狗概念版获取每日推荐…"
+                } else {
+                    "正在获取每日推荐…"
+                };
+                rows.push(PageRow::header(text));
+            } else if let Some(err) = &self.daily_recs_error {
+                rows.push(PageRow::header(format!("每日推荐获取失败：{err}")));
+                rows.push(PageRow::header("按 r 重试 · 请检查网络或稍后再试"));
+            } else {
+                rows.push(PageRow::header("暂无每日推荐 · 按 r 刷新"));
+            }
         } else {
-            for s in &daily {
-                if let Some(row) = self.song_row(&s.id, None) {
+            for id in &self.daily_recs {
+                if let Some(row) = self.song_row(id, None) {
                     rows.push(row);
                 }
+            }
+            if let Some(err) = &self.daily_recs_error {
+                rows.push(PageRow::header(format!("⚠ 每日推荐刷新失败：{err}（显示今日缓存）· 按 r 重试")));
             }
         }
         rows.push(PageRow::header("最近播放"));

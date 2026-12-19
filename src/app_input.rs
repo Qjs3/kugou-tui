@@ -526,6 +526,13 @@ impl App {
                         return true;
                     }
                 }
+                Route::Home => {
+                    if plain && c == 'r' {
+                        self.refresh_daily_recs();
+                        self.toast("正在刷新每日推荐…", false);
+                        return true;
+                    }
+                }
                 Route::Settings => {
                     if c == '?' {
                         self.open_help();

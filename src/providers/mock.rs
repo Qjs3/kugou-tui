@@ -278,6 +278,30 @@ impl MusicProvider for MockProvider {
         Ok(CoverImage { bytes: bytes.to_vec(), mime: "image/png" })
     }
 
+    fn everyday_recommend(&self) -> ProviderResult<Vec<Song>> {
+        // Offline Mock demo only: deterministic daily rotation over playable songs.
+        let day = crate::vip::today_local();
+        let hash = |text: &str| -> u64 {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in text.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h
+        };
+        let mut songs: Vec<Song> = self.lib.songs.iter().filter(|s| s.playable).cloned().collect();
+        if songs.is_empty() {
+            songs = self.lib.songs.clone();
+        }
+        songs.sort_by(|a, b| {
+            let ka = format!("{day}:{}", a.id);
+            let kb = format!("{day}:{}", b.id);
+            hash(&ka).cmp(&hash(&kb)).then_with(|| a.id.cmp(&b.id))
+        });
+        songs.truncate(6);
+        Ok(songs)
+    }
+
     fn playlist(&self, id: &PlaylistId) -> ProviderResult<PlaylistDetail> {
         let playlist = self
             .playlist_idx

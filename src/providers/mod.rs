@@ -50,6 +50,11 @@ pub trait MusicProvider: Send + Sync {
     fn resolve_stream(&self, id: &SongId, quality: Quality) -> ProviderResult<StreamInfo>;
     fn lyrics(&self, id: &SongId) -> ProviderResult<RawLyrics>;
     fn cover(&self, reference: &str) -> ProviderResult<CoverImage>;
+    /// Daily song recommendations. The online provider uses Kugou Concept's
+    /// `/everyday_song_recommend` endpoint; Mock uses a deterministic offline list.
+    fn everyday_recommend(&self) -> ProviderResult<Vec<Song>> {
+        Ok(vec![])
+    }
     fn playlist(&self, id: &PlaylistId) -> ProviderResult<PlaylistDetail>;
     fn album(&self, id: &AlbumId) -> ProviderResult<AlbumDetail>;
     fn artist(&self, id: &ArtistId) -> ProviderResult<ArtistDetail>;

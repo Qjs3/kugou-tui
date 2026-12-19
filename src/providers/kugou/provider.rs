@@ -16,12 +16,17 @@ use crate::lyrics::decode_krc_base64;
 use crate::providers::{MusicProvider, ProviderError, ProviderResult};
 
 const LYRIC_HOST: &str = "https://lyrics.kugou.com";
+/// Kugou Concept (Lite) direct daily recommendation service (HTTP only; its
+/// TLS certificate does not cover the service subdomain).
+const LITE_RECOMMEND_BASE: &str = "http://everydayrec.service.kugou.com";
+const LITE_CLIENT_VER: &str = "11520";
 
 pub struct KugouProvider {
     client: KugouClient,
     session: Arc<Mutex<KugouSession>>,
     songs: Mutex<HashMap<String, Song>>,
     covers: ureq::Agent,
+    recommend_base: String,
 }
 
 fn val_str(v: &Value, keys: &[&str]) -> String {
@@ -51,6 +56,7 @@ impl KugouProvider {
             session: Arc::new(Mutex::new(session)),
             songs: Mutex::new(HashMap::new()),
             covers: ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build(),
+            recommend_base: LITE_RECOMMEND_BASE.to_string(),
         }
     }
 
@@ -59,30 +65,49 @@ impl KugouProvider {
     }
 
     fn map_song(&self, v: &Value) -> Option<Song> {
-        let hash = val_str(v, &["FileHash", "filehash", "hash"]).to_lowercase();
+        let hash = {
+            let h = val_str(v, &["FileHash", "filehash", "hash"]);
+            if h.is_empty() {
+                val_str(v, &["hash_320", "hash_flac", "hash_128"])
+            } else {
+                h
+            }
+        }
+        .to_lowercase();
         if hash.is_empty() {
             return None;
         }
-        let title = {
-            let t = val_str(v, &["OriSongName", "SongName", "FileName", "name"]);
-            if t.is_empty() { hash.clone() } else { t }
+        let filename = val_str(v, &["filename"]);
+        let (filename_artist, filename_title) = match filename.split_once(" - ") {
+            Some((a, t)) => (Some(a.trim().to_string()), Some(t.trim().to_string())),
+            None => (None, if filename.is_empty() { None } else { Some(filename.clone()) }),
+        };
+        let direct_title = val_str(v, &["OriSongName", "SongName", "FileName", "songname", "name"]);
+        let title = if !direct_title.is_empty() {
+            direct_title
+        } else if let Some(t) = filename_title.filter(|t| !t.is_empty()) {
+            t
+        } else {
+            hash.clone()
         };
         let mut display_artists: Vec<String> = Vec::new();
         let mut artist_ids: Vec<String> = Vec::new();
-        if let Some(singers) = v.get("Singers").and_then(Value::as_array) {
-            for s in singers {
-                let name = val_str(s, &["name"]);
-                let id = val_str(s, &["id"]);
-                if !name.is_empty() {
-                    display_artists.push(name);
-                }
-                if !id.is_empty() && id != "0" {
-                    artist_ids.push(id);
+        for key in ["Singers", "singerinfo"] {
+            if let Some(singers) = v.get(key).and_then(Value::as_array) {
+                for s in singers {
+                    let name = val_str(s, &["name"]);
+                    let id = val_str(s, &["id"]);
+                    if !name.is_empty() && !display_artists.contains(&name) {
+                        display_artists.push(name);
+                    }
+                    if !id.is_empty() && id != "0" && !artist_ids.contains(&id) {
+                        artist_ids.push(id);
+                    }
                 }
             }
         }
         if display_artists.is_empty() {
-            let sn = val_str(v, &["SingerName", "singer"]);
+            let sn = val_str(v, &["SingerName", "singer", "author_name"]);
             if !sn.is_empty() {
                 for part in sn.split(['、', '&', '/']) {
                     let p = part.trim();
@@ -92,10 +117,19 @@ impl KugouProvider {
                 }
             }
         }
+        if display_artists.is_empty() {
+            if let Some(a) = filename_artist.filter(|a| !a.is_empty()) {
+                display_artists.push(a);
+            }
+        }
         let duration_raw = v.get("Duration").and_then(Value::as_u64).unwrap_or(0);
-        let duration_ms = if duration_raw > 0 && duration_raw < 10_000 { duration_raw * 1000 } else { duration_raw };
+        let duration_ms = if duration_raw > 0 {
+            if duration_raw < 10_000 { duration_raw * 1000 } else { duration_raw }
+        } else {
+            v.get("time_length").and_then(Value::as_u64).unwrap_or(0) * 1000
+        };
         let image = {
-            let direct = val_str(v, &["Image", "AlbumImage"]);
+            let direct = val_str(v, &["Image", "AlbumImage", "sizable_cover", "img", "cover"]);
             if !direct.is_empty() {
                 direct
             } else {
@@ -108,9 +142,16 @@ impl KugouProvider {
         };
         let album_id = val_str(v, &["AlbumID", "album_id"]);
         let album_name = val_str(v, &["AlbumName", "album_name"]);
-        let album_audio_id = val_str(v, &["MixSongID", "AlbumAudioID", "EMixSongID", "Audioid"]);
+        let album_audio_id = val_str(v, &["MixSongID", "AlbumAudioID", "EMixSongID", "Audioid", "mixsongid", "album_audio_id"]);
         let tags: Vec<String> = {
-            let lang = v.get("trans_param").and_then(|t| t.get("language")).and_then(Value::as_str).unwrap_or("");
+            let lang = {
+                let l = v.get("trans_param").and_then(|t| t.get("language")).and_then(Value::as_str).unwrap_or("");
+                if l.is_empty() {
+                    v.get("language").and_then(Value::as_str).unwrap_or("")
+                } else {
+                    l
+                }
+            };
             if lang.is_empty() { vec![] } else { vec![lang.to_string()] }
         };
         let cover = resolve_cover(&image);
@@ -170,6 +211,43 @@ impl KugouProvider {
         }
         let mut out = Vec::new();
         for item in &lists {
+            if let Some(song) = self.map_song(item) {
+                self.remember(&song);
+                out.push(song);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Kugou Concept (Lite) daily recommendation endpoint:
+    /// `POST http://everydayrec.service.kugou.com/everyday_song_recommend`
+    /// with `platform=android` and Lite signing profile (`appid=3116`,
+    /// `clientver=11520`). Anonymous calls return a generic daily list;
+    /// logged-in sessions get personalized recommendations.
+    pub fn fetch_everyday_recommend(&self) -> ProviderResult<Vec<Song>> {
+        let session = self.session();
+        let mut req = KgRequest::get("/everyday_song_recommend")
+            .param("platform", "android")
+            .param("clientver", LITE_CLIENT_VER);
+        req.method = "POST";
+        req.base_url = Some(self.recommend_base.clone());
+        let v = self.client.send(&session, &req).map_err(ProviderError::Network)?;
+        let song_list = v
+            .get("song_list")
+            .or_else(|| v.get("info"))
+            .or_else(|| v.get("list"))
+            .or_else(|| v.get("lists"))
+            .or_else(|| v.get("songs"))
+            .and_then(Value::as_array)
+            .cloned();
+        let Some(list) = song_list else {
+            let status = v.get("status").and_then(Value::as_i64).unwrap_or(0);
+            let msg = val_str(&v, &["error_msg", "errmsg", "message"]);
+            let code = v.get("error_code").and_then(Value::as_i64).unwrap_or(status);
+            return Err(ProviderError::Other(format!("酷狗每日推荐失败（status={status} error_code={code} {msg}）")));
+        };
+        let mut out = Vec::new();
+        for item in &list {
             if let Some(song) = self.map_song(item) {
                 self.remember(&song);
                 out.push(song);
@@ -431,6 +509,10 @@ impl MusicProvider for KugouProvider {
         Ok(RawLyrics::default())
     }
 
+    fn everyday_recommend(&self) -> ProviderResult<Vec<Song>> {
+        self.fetch_everyday_recommend()
+    }
+
     fn cover(&self, reference: &str) -> ProviderResult<CoverImage> {
         let bytes = self.fetch_cover(reference).map_err(ProviderError::Network)?;
         let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
@@ -498,6 +580,78 @@ mod tests {
         assert_eq!(s.tags, vec!["国语".to_string()]);
         // no hash -> skipped
         assert!(p.map_song(&serde_json::json!({"FileName": "x"})).is_none());
+    }
+
+    #[test]
+    fn maps_kugou_concept_daily_recommend_json() {
+        let p = KugouProvider::new(KugouSession::default());
+        let v = serde_json::json!({
+            "filename": "赵洋 - 那年我刚满十八",
+            "songname": "那年我刚满十八 (DJ阿尼版)",
+            "author_name": "赵洋",
+            "hash": "02F462A4CFD2BC8C35FFC35C8403D346",
+            "hash_320": "704CA8C7B7FBFC233DFE565B9FFF5788",
+            "album_id": "197706161",
+            "album_name": "那年我刚满十八（DJ阿尼版）",
+            "mixsongid": "920911408",
+            "time_length": 168,
+            "language": "国语",
+            "sizable_cover": "http://imge.kugou.com/stdmusic/{size}/20260701/cover.jpg",
+            "singerinfo": [{"name": "赵洋", "id": "1100598"}]
+        });
+        let s = p.map_song(&v).unwrap();
+        assert_eq!(s.id, "02f462a4cfd2bc8c35ffc35c8403d346");
+        assert_eq!(s.title, "那年我刚满十八 (DJ阿尼版)");
+        assert_eq!(s.display_artists, vec!["赵洋".to_string()]);
+        assert_eq!(s.artist_ids, vec!["1100598".to_string()]);
+        assert_eq!(s.display_album.as_deref(), Some("那年我刚满十八（DJ阿尼版）"));
+        assert_eq!(s.duration_ms, 168_000);
+        assert_eq!(s.album_audio_id.as_deref(), Some("920911408"));
+        assert_eq!(s.cover.as_deref(), Some("http://imge.kugou.com/stdmusic/400/20260701/cover.jpg"));
+        assert_eq!(s.tags, vec!["国语".to_string()]);
+    }
+
+    #[test]
+    fn concept_daily_recommend_uses_lite_endpoint_and_parses_song_list() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(String::new()));
+        let cap2 = captured.clone();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            // Drain headers
+            loop {
+                let mut h = String::new();
+                reader.read_line(&mut h).unwrap();
+                if h == "\r\n" || h.is_empty() {
+                    break;
+                }
+            }
+            *cap2.lock().unwrap() = line;
+            let body = r#"{"status":1,"error_code":0,"data":{"song_list_size":1,"song_list":[{"filename":"歌手 - 歌名","songname":"歌名","author_name":"歌手","hash":"ABCDEF","time_length":180}]}}"#;
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let mut p = KugouProvider::new(KugouSession { userid: "42".into(), token: "tok".into(), ..Default::default() });
+        p.recommend_base = format!("http://{addr}");
+        let songs = p.fetch_everyday_recommend().expect("daily recommend");
+        handle.join().unwrap();
+        let req = captured.lock().unwrap().clone();
+        assert!(req.starts_with("POST /everyday_song_recommend?"), "request line: {req}");
+        assert!(req.contains("platform=android"));
+        assert!(req.contains("clientver=11520"));
+        assert!(req.contains("appid=3116"));
+        assert!(req.contains("signature="));
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].id, "abcdef");
+        assert_eq!(songs[0].title, "歌名");
+        assert_eq!(songs[0].display_artists, vec!["歌手".to_string()]);
+        assert_eq!(songs[0].duration_ms, 180_000);
     }
 
     #[test]

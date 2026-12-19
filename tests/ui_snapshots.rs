@@ -2049,6 +2049,25 @@ fn home_shows_only_daily_recommendations_and_recent_plays_with_rank_browse_tabs_
     h.key(KeyCode::Char('b'));
     assert_eq!(h.app.route, Route::Home);
 
+    // Daily recommendations are fetched asynchronously from the provider
+    // (Mock offline fallback in tests; Kugou Concept endpoint online).
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while h.app.daily_recs.is_empty() && Instant::now() < deadline {
+        h.pump(50);
+    }
+    assert!(!h.app.daily_recs.is_empty(), "daily recommendations should load");
+    assert!(!h.app.daily_recs_loading);
+    assert_eq!(h.app.daily_recs_date, kugou_tui::vip::today_local());
+    let daily: Vec<Song> = h.app.daily_recs.iter().filter_map(|id| h.app.songs.get(id).cloned()).collect();
+    assert_eq!(daily.len(), h.app.daily_recs.len());
+    assert_eq!(daily.len(), 6, "Mock offline fallback returns 6 playable songs");
+    assert!(daily.iter().all(|s| s.playable));
+    let cache = h.app.store.get_meta("daily_recs").unwrap().unwrap_or_default();
+    assert!(cache.contains(&kugou_tui::vip::today_local()), "daily recs should be cached for today: {cache}");
+    for s in &daily {
+        assert!(cache.contains(&s.id), "cached daily recs missing {}", s.id);
+    }
+
     // Home only contains the Daily Recommendations and Recently Played sections.
     let rows = h.app.home_rows();
     let headers: Vec<&str> = rows
@@ -2057,12 +2076,15 @@ fn home_shows_only_daily_recommendations_and_recent_plays_with_rank_browse_tabs_
         .map(|r| r.title.as_str())
         .collect();
     assert_eq!(headers, vec!["每日推荐", "最近播放", "还没有最近播放 · 播放任意歌曲后会自动出现在这里"]);
-    let daily = h.app.daily_recommended_songs(6);
     assert_eq!(rows.iter().filter(|r| matches!(r.kind, RowKind::Song(_))).count(), 6);
-    assert!(daily.iter().all(|s| s.playable), "daily recommendations should prefer playable songs");
-    // Deterministic within the same day.
-    let daily_again = h.app.daily_recommended_songs(6);
-    assert_eq!(daily.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), daily_again.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+
+    // r refreshes the recommendations on Home.
+    let req_before = h.app.daily_recs_req;
+    h.key(KeyCode::Char('r'));
+    h.pump(100);
+    assert!(h.app.daily_recs_req > req_before, "r should trigger a daily recommendation refresh");
+    assert!(!h.app.daily_recs_loading);
+    assert_eq!(h.app.daily_recs.len(), 6);
 
     let s = plain_lines(&h.render(80, 24));
     assert!(s.contains("每日推荐") && s.contains("最近播放"), "{s}");
