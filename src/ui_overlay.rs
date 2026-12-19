@@ -78,8 +78,9 @@ fn help_entries() -> Vec<HelpEntry> {
         Header("焦点、页签与 tab 切换"),
         Key("F6", "焦点环：主内容区 → 侧边栏 → 底部播放条（焦点始终高亮可见）"),
         Key("Ctrl+B", "折叠 / 展开侧边栏（窄屏为图标轨，宽屏为完整导航）"),
-        Key("导航键", "Up/Down 选择列表项；Left/Right 切换 tab（搜索页切分类，其他页切顶层页签）"),
-        Key("H/L 或 ←/→", "搜索页（非输入态）切搜索分类；其他页面按 首页→搜索→最近→收藏→下载→队列→设置→账号 循环切页签"),
+        Key("导航键", "Up/Down 选择列表项；Left/Right 切换顶层页签（方向键模式）"),
+        Key("H/L 或 ←/→", "其他页面按 首页→搜索→最近→收藏→下载→队列→设置→账号 循环切页签；搜索页改用 O 切分类"),
+        Key("O / Shift+O", "搜索页（非输入态）切换到下一个 / 上一个搜索分类（综合/歌曲/歌手/专辑/歌单/歌词），H/L 在搜索页不再切换分类"),
         Key("[ / ]", "任何普通页面都可切 tab（同 Left/Right 的作用）· 顶栏「‹ ›」可点击切页签"),
         Key("0 / 1…8", "0 打开登录（未登录直达扫码）；1 首页 2 搜索 3 最近 4 收藏 5 下载 6 队列 7 设置 8 账号"),
         Key("g / G", "跳到列表首项 / 末项 · PageUp/PageDown 或 d/u 翻 5 项"),
@@ -103,7 +104,7 @@ fn help_entries() -> Vec<HelpEntry> {
         Header("搜索"),
         Key("/", "聚焦搜索框；输入自动搜索（200ms 防抖），Enter 提交并记入历史"),
         Key("输入态", "方向键移动光标、hjkl 输入字母、Space 输入空格；Esc 退出输入"),
-        Key("非输入态", "导航键选择结果；H/L 或 ←/→ 或 [ ] 切分类（综合/歌曲/歌手/专辑/歌单/歌词）"),
+        Key("非输入态", "导航键选择结果；O / Shift+O（或 [ ] / 点击标签）切分类（综合/歌曲/歌手/专辑/歌单/歌词）"),
         Key("Tab / 鼠标", "历史与热门搜索可直接 Enter 或点击；点击分类标签也可切换"),
         Header("播放（文本输入和弹层外全局生效）"),
         Key("Space", "播放 / 暂停；Error 状态下重试当前歌曲"),
@@ -140,7 +141,7 @@ fn help_entries() -> Vec<HelpEntry> {
         Key("Space / Enter", "勾选歌单 / 确认；编辑器中 Enter 保存、Esc 取消、Ctrl+U 清空字段"),
         Header("鼠标与主题"),
         Key("悬停高亮", "指针移到按钮 / 页签 / 列表行 / 侧边栏 / 歌词行 / 进度条时高亮，离开恢复（设置页可关）"),
-        Key("点击", "左键点击按钮 / 行 / 标签 / 歌词行；按住拖动进度条；右键歌曲行加入队列；滚轮滚动"),
+        Key("点击", "左键点击按钮 / 行 / 标签 / 歌词行；按住拖动进度条；右键歌曲行加入队列；滚轮滚动页面（不移动选中栏），Now Playing 滚轮滚动歌词"),
         Key("动态主题", "设置页「主题模式」可切到跟随封面：整体界面 Material Design 3 取色（背景/面板/文字/边框/强调色全部随封面变化，WCAG 校验），结果会缓存供下次启动立即恢复"),
         Key("终端调色盘", "主题模式还可选 16 色 ANSI 或 256 色 xterm 调色盘，界面配色跟随终端配色方案"),
         Header("下载 · 账号 · 云同步（P1/P2）"),
@@ -302,11 +303,13 @@ fn render_queue_drawer(frame: &mut Frame, app: &mut App, area: Rect, state: Queu
         let total = rows.len();
         let sel = state.sel.min(total - 1);
         let mut scroll = state.scroll.min(total.saturating_sub(1));
-        if sel < scroll {
-            scroll = sel;
-        }
-        if sel >= scroll + list_h {
-            scroll = sel + 1 - list_h;
+        if !state.manual_scroll {
+            if sel < scroll {
+                scroll = sel;
+            }
+            if sel >= scroll + list_h {
+                scroll = sel + 1 - list_h;
+            }
         }
         let max_scroll = total.saturating_sub(list_h);
         scroll = scroll.min(max_scroll);
@@ -443,11 +446,13 @@ fn render_add_to_playlist(frame: &mut Frame, app: &mut App, area: Rect, state: A
         let total = list.len();
         let sel = state.sel.min(total - 1);
         let mut scroll = state.scroll.min(total.saturating_sub(1));
-        if sel < scroll {
-            scroll = sel;
-        }
-        if sel >= scroll + list_h {
-            scroll = sel + 1 - list_h;
+        if !state.manual_scroll {
+            if sel < scroll {
+                scroll = sel;
+            }
+            if sel >= scroll + list_h {
+                scroll = sel + 1 - list_h;
+            }
         }
         scroll = scroll.min(total.saturating_sub(list_h));
         for (i, p) in list.iter().enumerate().skip(scroll).take(list_h) {

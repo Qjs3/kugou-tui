@@ -301,6 +301,9 @@ pub struct AddToPlaylistState {
     pub focus: AddFocus,
     pub sel: usize,
     pub scroll: usize,
+    /// True after a mouse-wheel scroll: keep the viewport independent from the
+    /// selected row until keyboard navigation moves the selection again.
+    pub manual_scroll: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -421,6 +424,8 @@ pub struct QueueDrawerState {
     pub scroll: usize,
     pub button_focus: bool,
     pub button: usize,
+    /// True after a mouse-wheel scroll (see AddToPlaylistState::manual_scroll).
+    pub manual_scroll: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -447,6 +452,7 @@ pub struct SearchState {
     pub req_id: u64,
     pub sel: usize,
     pub scroll: usize,
+    pub manual_scroll: bool,
     pub pending_since: Option<Instant>,
     pub last_requested: String,
     pub explicit_submit: bool,
@@ -465,6 +471,7 @@ impl Default for SearchState {
             req_id: 0,
             sel: 0,
             scroll: 0,
+            manual_scroll: false,
             pending_since: None,
             last_requested: String::new(),
             explicit_submit: false,
@@ -476,6 +483,9 @@ impl Default for SearchState {
 pub struct ListState {
     pub sel: usize,
     pub scroll: usize,
+    /// True after a mouse-wheel scroll: keep the viewport independent from the
+    /// selected row until keyboard navigation moves the selection again.
+    pub manual_scroll: bool,
 }
 
 /// Most recent input source that picked a song for the sidebar cover preview.
@@ -722,6 +732,8 @@ pub struct App {
     pub toast: Option<Toast>,
     pub hit_regions: Vec<HitRegion>,
     pub last_area: Rect,
+    /// Last rendered content list viewport height (used to clamp wheel scrolling).
+    pub content_viewport_height: usize,
 
     // vip
     pub vip_persisted: VipPersisted,
@@ -995,6 +1007,7 @@ impl App {
             toast: None,
             hit_regions: Vec::new(),
             last_area: Rect::new(0, 0, 0, 0),
+            content_viewport_height: 0,
             vip_persisted,
             vip_claiming: false,
             mock_logged_in,
@@ -1293,6 +1306,7 @@ impl App {
         self.search.kind = kind;
         self.search.sel = 0;
         self.search.scroll = 0;
+        self.search.manual_scroll = false;
         if !self.search.input.trim().is_empty() {
             self.execute_search(false);
         }
@@ -2454,6 +2468,7 @@ impl App {
         self.search.explicit_submit = explicit;
         self.search.sel = 0;
         self.search.scroll = 0;
+        self.search.manual_scroll = false;
         let req_id = self.search.req_id;
         let kind = self.search.kind;
         let provider = self.provider.clone();
@@ -4204,7 +4219,7 @@ impl App {
             return;
         }
         let sel = self.player.current.unwrap_or(0);
-        self.overlay = Some(Overlay::Queue(QueueDrawerState { sel, scroll: sel.saturating_sub(3), button_focus: false, button: 0 }));
+        self.overlay = Some(Overlay::Queue(QueueDrawerState { sel, scroll: sel.saturating_sub(3), button_focus: false, button: 0, manual_scroll: false }));
     }
 
     pub fn open_add_to_playlist(&mut self) {
@@ -4230,6 +4245,7 @@ impl App {
             focus: AddFocus::List,
             sel: 0,
             scroll: 0,
+            manual_scroll: false,
         }));
     }
 

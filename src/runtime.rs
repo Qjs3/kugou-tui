@@ -240,7 +240,6 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
     let mut last_tick = Instant::now();
     let mut force_cover_reemit = false;
     let mut last_overlay_sig = overlay_signature(&app);
-    let mut last_theme = app.theme;
     let mut integrations = Integrations::new();
     let window = WindowController::detect();
     let mut window_hidden = false;
@@ -356,17 +355,18 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
             }
             if !window_hidden && !background_mode && (app.dirty || got) {
                 let overlay_sig = overlay_signature(&app);
-                let theme_changed = app.theme != last_theme;
-                last_theme = app.theme;
-                if overlay_sig != last_overlay_sig || theme_changed {
+                if overlay_sig != last_overlay_sig {
                     last_overlay_sig = overlay_sig;
-                    // Opening/closing/switching an overlay (or changing the dynamic
-                    // MD3 palette) redraws every cell from scratch, avoiding stale
-                    // box edges when CJK wide characters from the underlying page
-                    // are replaced. A full clear also wipes Kitty images, so force
-                    // the compositor to re-send every placement even when a cover's
-                    // key/geometry is unchanged (e.g. previewing a song then
-                    // playing that same song).
+                    // Opening/closing/switching an overlay redraws every cell
+                    // from scratch, avoiding stale box edges when CJK wide
+                    // characters from the underlying page are replaced. A full
+                    // clear also wipes Kitty images, so force the compositor to
+                    // re-send every placement even when a cover's key/geometry is
+                    // unchanged (e.g. previewing a song then playing that same song).
+                    // Dynamic MD3 theme changes (e.g. when switching songs) only
+                    // recolour cells via ratatui's incremental diff: do NOT issue
+                    // Clear(All)/force a full repaint there, otherwise the screen
+                    // visibly flashes on every track change.
                     let _ = force_full_repaint(&mut terminal);
                     force_cover_reemit = true;
                 }

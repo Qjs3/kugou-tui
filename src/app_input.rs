@@ -90,6 +90,7 @@ impl App {
                         self.search.pending_since = Some(std::time::Instant::now());
                         self.search.sel = 0;
                         self.search.scroll = 0;
+                        self.search.manual_scroll = false;
                     }
                 } else {
                     self.search.input = input;
@@ -402,6 +403,24 @@ impl App {
         }
 
         let route = self.route.clone();
+
+        // Search page category tabs: use O (o = next, Shift+O = previous)
+        // instead of H/L so search-tab switching does not collide with the
+        // navigation keys. H/L are consumed here and no longer switch
+        // categories on the Search page.
+        if route == Route::Search && !ctrl && !alt {
+            if plain && key.code == KeyCode::Char('o') {
+                self.switch_search_kind(1);
+                return true;
+            }
+            if key.code == KeyCode::Char('O') {
+                self.switch_search_kind(-1);
+                return true;
+            }
+            if self.cfg.ui.nav_mode == NavMode::Hjkl && plain && matches!(key.code, KeyCode::Char('h') | KeyCode::Char('l')) {
+                return true;
+            }
+        }
 
         // Playlist / Favorites multi-select edit mode.
         if self.route_supports_selection() {
@@ -871,6 +890,7 @@ impl App {
                 (cur + delta).clamp(0, count as i64 - 1)
             };
             self.search.sel = next as usize;
+            self.search.manual_scroll = false;
             return;
         }
         let rows = self.current_rows();
@@ -888,8 +908,39 @@ impl App {
             (cur + delta).clamp(0, count as i64 - 1)
         };
         state.sel = next as usize;
+        state.manual_scroll = false;
         clamp_list(&mut state, &rows);
         self.store_list_state(state);
+    }
+
+    /// Mouse-wheel scrolling: move the visible viewport by `delta` rows while
+    /// leaving the selection cursor untouched (keyboard navigation re-attaches
+    /// the viewport to the selection on the next key press).
+    pub fn scroll_content_view(&mut self, delta: i64) {
+        if self.route == Route::NowPlaying {
+            return;
+        }
+        let total = if self.route == Route::Search {
+            self.search_visible_rows().len()
+        } else {
+            self.current_rows().len()
+        };
+        if total == 0 {
+            return;
+        }
+        let height = if self.content_viewport_height == 0 { 10 } else { self.content_viewport_height };
+        let max_scroll = total.saturating_sub(height);
+        if self.route == Route::Search {
+            let next = (self.search.scroll as i64 + delta).clamp(0, max_scroll as i64) as usize;
+            self.search.scroll = next;
+            self.search.manual_scroll = true;
+        } else {
+            let mut state = self.current_list_state();
+            let next = (state.scroll as i64 + delta).clamp(0, max_scroll as i64) as usize;
+            state.scroll = next;
+            state.manual_scroll = true;
+            self.store_list_state(state);
+        }
     }
 
     fn selected_download_id(&self) -> Option<String> {
@@ -1094,9 +1145,11 @@ impl App {
                         if total > 0 {
                             state.sel = (state.sel + 1).min(total - 1);
                         }
+                        state.manual_scroll = false;
                     }
                     KeyCode::Up | KeyCode::Char('k') if !shift_pressed(key.modifiers) => {
                         state.sel = state.sel.saturating_sub(1);
+                        state.manual_scroll = false;
                     }
                     KeyCode::Enter => {
                         self.overlay = Some(Overlay::Queue(state.clone()));
@@ -1132,6 +1185,8 @@ impl App {
                 }
                 if let Some(Overlay::Queue(s)) = &mut self.overlay {
                     s.sel = state.sel;
+                    s.manual_scroll = state.manual_scroll;
+                    s.scroll = state.scroll;
                 }
             }
             Overlay::AddToPlaylist(mut state) => {
@@ -1169,6 +1224,7 @@ impl App {
                             state.cursor = 0;
                             state.sel = 0;
                             state.scroll = 0;
+                            state.manual_scroll = false;
                         } else if key.code == KeyCode::Enter {
                             state.focus = AddFocus::List;
                         } else {
@@ -1179,6 +1235,7 @@ impl App {
                                 state.cursor = c;
                                 state.sel = 0;
                                 state.scroll = 0;
+                                state.manual_scroll = false;
                             }
                         }
                     }
@@ -1189,9 +1246,11 @@ impl App {
                                 if !list.is_empty() {
                                     state.sel = (state.sel + 1).min(list.len() - 1);
                                 }
+                                state.manual_scroll = false;
                             }
                             KeyCode::Up | KeyCode::Char('k') if !shift_pressed(key.modifiers) => {
                                 state.sel = state.sel.saturating_sub(1);
+                                state.manual_scroll = false;
                             }
                             KeyCode::Char(' ') | KeyCode::Enter => {
                                 if let Some(p) = list.get(state.sel) {
@@ -1490,6 +1549,7 @@ impl App {
         if let Some(pos) = self.player.queue.iter().position(|q| q.uid == uid) {
             state.sel = pos;
         }
+        state.manual_scroll = false;
         self.overlay = Some(Overlay::Queue(state.clone()));
     }
 
@@ -1863,10 +1923,12 @@ impl App {
                 if self.route == Route::Search {
                     self.search.editing = false;
                     self.search.sel = sel;
+                    self.search.manual_scroll = false;
                     self.activate_selected_row();
                 } else {
                     let mut state = self.current_list_state();
                     state.sel = sel;
+                    state.manual_scroll = false;
                     let rows = self.current_rows();
                     clamp_list(&mut state, &rows);
                     self.store_list_state(state);
@@ -1894,6 +1956,7 @@ impl App {
                     self.search.kind = kind;
                     self.search.sel = 0;
                     self.search.scroll = 0;
+                    self.search.manual_scroll = false;
                     if !self.search.input.trim().is_empty() && self.search.status != SearchStatus::Loading {
                         self.execute_search(false);
                     }
@@ -1920,6 +1983,7 @@ impl App {
                         state.selected.insert(p.id.clone());
                     }
                     state.sel = i;
+                    state.manual_scroll = false;
                 }
                 self.overlay = Some(Overlay::AddToPlaylist(state));
             }
@@ -1940,6 +2004,7 @@ impl App {
             Overlay::Queue(mut state) => {
                 if i < self.player.queue.len() {
                     state.sel = i;
+                    state.manual_scroll = false;
                     state.button_focus = false;
                     let effects = self.player.jump_to(i);
                     self.apply_effects(effects);
@@ -2047,30 +2112,23 @@ impl App {
                 }
                 return;
             }
-            if self.focus == FocusPane::Sidebar {
-                let n = self.sidebar_selectable_indices().len();
-                if n > 0 {
-                    let cur = self.sidebar_selected as i64;
-                    self.sidebar_selected = (cur + step).clamp(0, n as i64 - 1) as usize;
-                }
-                return;
-            }
-            if self.focus == FocusPane::Content {
-                self.move_content_selection(step);
-            }
+            // Mouse wheel scrolls the page viewport; it no longer moves the
+            // selection/highlight bar (use the keyboard for selection).
+            self.scroll_content_view(step * 3);
             return;
         };
         match overlay {
             Overlay::Help { scroll } => {
                 if let Some(Overlay::Help { scroll: s }) = &mut self.overlay {
-                    *s = (*s as i64 + step).max(0) as usize;
+                    *s = (*s as i64 + step * 3).max(0) as usize;
                 }
                 let _ = scroll;
             }
             Overlay::Queue(mut state) => {
                 let n = self.player.queue.len();
                 if n > 0 && !state.button_focus {
-                    state.sel = ((state.sel as i64 + step).clamp(0, n as i64 - 1)) as usize;
+                    state.scroll = (state.scroll as i64 + step * 3).max(0) as usize;
+                    state.manual_scroll = true;
                 }
                 self.overlay = Some(Overlay::Queue(state));
             }
@@ -2078,7 +2136,8 @@ impl App {
                 if state.focus == AddFocus::List {
                     let n = self.add_filtered_playlists(&state.query).len();
                     if n > 0 {
-                        state.sel = ((state.sel as i64 + step).clamp(0, n as i64 - 1)) as usize;
+                        state.scroll = (state.scroll as i64 + step * 3).max(0) as usize;
+                        state.manual_scroll = true;
                     }
                 }
                 self.overlay = Some(Overlay::AddToPlaylist(state));

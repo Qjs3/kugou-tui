@@ -979,16 +979,26 @@ fn config_migrates_and_nav_mode_swaps_hjkl_with_arrows() {
     h.key(KeyCode::Up);
     assert_eq!(h.app.player.volume, vol);
 
-    // tabs: H/L switch page tabs from Home; on Search they switch categories
+    // tabs: H/L switch page tabs from Home; on Search, O/Shift+O switch categories
     h.key(KeyCode::Char('l'));
     assert_eq!(h.app.route, Route::Search);
     assert!(!h.app.search.editing, "tab switch onto Search must not start text editing");
     assert_eq!(h.app.search.kind, SearchKind::All);
+    // H/L no longer switch search categories (avoid duplicate key bindings).
     h.key(KeyCode::Char('l'));
-    assert_eq!(h.app.search.kind, SearchKind::Song);
+    assert_eq!(h.app.search.kind, SearchKind::All, "l must not switch search category");
     h.key(KeyCode::Char('h'));
+    assert_eq!(h.app.search.kind, SearchKind::All, "h must not switch search category");
+    // O cycles categories forward, Shift+O backward.
+    h.key(KeyCode::Char('o'));
+    assert_eq!(h.app.search.kind, SearchKind::Song);
+    h.key(KeyCode::Char('o'));
+    assert_eq!(h.app.search.kind, SearchKind::Artist);
+    h.key_mod(KeyCode::Char('O'), KeyModifiers::SHIFT);
+    assert_eq!(h.app.search.kind, SearchKind::Song);
+    h.key(KeyCode::Char('O'));
     assert_eq!(h.app.search.kind, SearchKind::All);
-    // [ / ] are aliases for tab switching
+    // [ / ] remain aliases for tab switching
     h.key(KeyCode::Char(']'));
     assert_eq!(h.app.search.kind, SearchKind::Song);
     h.key(KeyCode::Char('['));
@@ -1196,7 +1206,8 @@ fn hint_bar_is_dynamic_per_context_and_mode() {
     let s = plain_lines(&h.render(80, 24));
     let hint = bottom_hint(&s);
     assert!(hint.contains("切分类"), "search non-editing hints: {hint}");
-    assert!(hint.contains("H/L"), "hjkl mode should show H/L: {hint}");
+    assert!(hint.contains(" O "), "search category hint should show O: {hint}");
+    assert!(!hint.contains("H/L"), "search category hint must not show H/L: {hint}");
     h.key(KeyCode::Char('/'));
     let s = plain_lines(&h.render(80, 24));
     let hint = bottom_hint(&s);
@@ -3613,4 +3624,87 @@ fn desktop_integration_settings_tray_actions_and_mpris_commands() {
     h.app.request_close();
     assert!(h.app.quit);
     assert!(!h.app.hide_requested);
+}
+
+#[test]
+fn mouse_wheel_scrolls_page_viewport_without_moving_selection() {
+    let mut h = Harness::new(false);
+    h.key(KeyCode::Char('7')); // Settings has plenty of rows for viewport scrolling.
+    assert_eq!(h.app.route, Route::Settings);
+    let _ = h.render(80, 24);
+    let sel0 = h.app.settings.sel;
+    let scroll0 = h.app.settings.scroll;
+    assert_eq!(sel0, 0);
+    assert_eq!(scroll0, 0);
+
+    let wheel = |h: &mut Harness, down: bool| {
+        h.app.update(Msg::Mouse(MouseEvent {
+            kind: if down { MouseEventKind::ScrollDown } else { MouseEventKind::ScrollUp },
+            column: 50,
+            row: 12,
+            modifiers: KeyModifiers::NONE,
+        }));
+    };
+    wheel(&mut h, true);
+    wheel(&mut h, true);
+    let _ = h.render(80, 24);
+    assert_eq!(h.app.settings.sel, sel0, "wheel must not move the selection bar");
+    assert!(h.app.settings.scroll > 0, "wheel down should scroll the page viewport");
+    let scrolled = h.app.settings.scroll;
+    assert!(h.app.settings.manual_scroll);
+    // The rendered page actually moved (first settings row no longer visible).
+    let page = plain_lines(&h.render(80, 24));
+    assert!(!page.contains("封面协议"), "page should have scrolled past the first row:\n{page}");
+
+    // Wheel up scrolls back without changing selection.
+    wheel(&mut h, false);
+    let _ = h.render(80, 24);
+    assert!(h.app.settings.scroll < scrolled);
+    assert_eq!(h.app.settings.sel, sel0);
+
+    // Keyboard navigation re-attaches the viewport to the selection.
+    wheel(&mut h, true);
+    let _ = h.render(80, 24);
+    assert!(h.app.settings.scroll > 0);
+    h.key(KeyCode::Char('j'));
+    let _ = h.render(80, 24);
+    assert_eq!(h.app.settings.sel, sel0 + 1);
+    assert!(!h.app.settings.manual_scroll);
+    assert!(
+        h.app.settings.scroll <= 2,
+        "moving selection by keyboard should bring it back into view (scroll={})",
+        h.app.settings.scroll
+    );
+
+    // Search results page also scrolls the viewport instead of changing selection.
+    h.app.navigate(Route::Search);
+    h.app.search.input = "夜航".into();
+    h.app.search.cursor = 2;
+    h.app.search.editing = false;
+    h.app.execute_search(true);
+    h.pump(300);
+    let _ = h.render(80, 24);
+    assert_eq!(h.app.search.sel, 0);
+    // Inject a long synthetic result list to exercise viewport scrolling.
+    let mut res = h.app.search.results.clone();
+    let base_song = res.songs[0].clone();
+    for i in 0..30 {
+        let mut s = base_song.clone();
+        s.id = format!("extra-{i}");
+        s.title = format!("追加歌曲 {i:02}");
+        h.app.songs.insert(s.id.clone(), s.clone());
+        res.songs.push(s);
+    }
+    h.app.search.results = res;
+    let _ = h.render(80, 24);
+    wheel(&mut h, true);
+    wheel(&mut h, true);
+    let _ = h.render(80, 24);
+    assert_eq!(h.app.search.sel, 0, "wheel must not move search selection");
+    assert!(h.app.search.scroll > 0, "wheel should scroll search results page");
+    assert!(h.app.search.manual_scroll);
+    h.key(KeyCode::Char('j'));
+    let _ = h.render(80, 24);
+    assert_eq!(h.app.search.sel, 1, "keyboard j still moves selection");
+    assert!(!h.app.search.manual_scroll);
 }

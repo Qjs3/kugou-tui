@@ -1031,18 +1031,20 @@ fn render_player_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 // Content pages & generic row list
 // ---------------------------------------------------------------------------
 
-pub fn ensure_scroll(scroll: &mut usize, sel: usize, rows: &[PageRow], height: usize) -> usize {
+pub fn ensure_scroll(scroll: &mut usize, sel: usize, rows: &[PageRow], height: usize, follow_selection: bool) -> usize {
     if height == 0 || rows.is_empty() {
         *scroll = 0;
         return 0;
     }
     let mut s = *scroll;
-    if let Some(row_idx) = selected_row_index(rows, sel) {
-        if row_idx < s {
-            s = row_idx;
-        }
-        if row_idx >= s + height {
-            s = row_idx + 1 - height;
+    if follow_selection {
+        if let Some(row_idx) = selected_row_index(rows, sel) {
+            if row_idx < s {
+                s = row_idx;
+            }
+            if row_idx >= s + height {
+                s = row_idx + 1 - height;
+            }
         }
     }
     let max_scroll = rows.len().saturating_sub(height);
@@ -1171,13 +1173,15 @@ pub fn render_rows(
     rows: &[PageRow],
     sel: usize,
     scroll_in: usize,
+    follow_selection: bool,
 ) -> usize {
     if area.height == 0 || area.width == 0 {
         return 0;
     }
     let height = area.height as usize;
+    app.content_viewport_height = height;
     let mut scroll = scroll_in;
-    let scroll = ensure_scroll(&mut scroll, sel, rows, height);
+    let scroll = ensure_scroll(&mut scroll, sel, rows, height, follow_selection);
     let buf = frame.buffer_mut();
     // paint base background
     for y in area.y..area.y + area.height {
@@ -1248,8 +1252,8 @@ fn render_content(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let scroll = app.current_list_state().scroll;
-    let new_scroll = render_rows(frame, app, area, &rows, sel, scroll);
+    let state = app.current_list_state();
+    let new_scroll = render_rows(frame, app, area, &rows, sel, state.scroll, !state.manual_scroll);
     app.set_current_scroll(new_scroll);
 }
 
@@ -1279,7 +1283,7 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
     let hint = if editing {
         "  Enter 搜索并记入历史 · Esc 退出输入 · Ctrl+U 清空".to_string()
     } else {
-        format!("  / 或点击继续编辑 · {} 切分类", match app.nav_mode() { crate::config::NavMode::Hjkl => "H/L", crate::config::NavMode::Arrows => "←/→" })
+        "  / 或点击继续编辑 · O 切分类".to_string()
     };
     let hint_w = sw(&hint).min(area.width as usize / 2);
     let field_w = (area.width as usize).saturating_sub(2 + hint_w + 1).max(12);
@@ -1332,7 +1336,7 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
         t.plain(" ", base_style());
     }
     t.plain(
-        format!(" [ ] 或 {} 切换 · 点击标签", match app.nav_mode() { crate::config::NavMode::Hjkl => "H/L", crate::config::NavMode::Arrows => "←/→" }),
+        " O 或 [ ] 切换 · 点击标签",
         Style::default().fg(c_dim()).bg(c_bg()),
     );
     frame.render_widget(Paragraph::new(t.line()).style(base_style()), tabs_row);
@@ -1366,7 +1370,7 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
             list_area,
             "⌕",
             &format!("没有找到「{query}」的相关结果"),
-            &["换个关键词试试，或在搜索页用 [ ] 切换分类", "支持歌曲、歌手、专辑、歌单、歌词（含译文）关键词", "按 Esc 退出输入后再按 / 修改关键词"],
+            &["换个关键词试试，或在搜索页用 O 或 [ ] 切换分类", "支持歌曲、歌手、专辑、歌单、歌词（含译文）关键词", "按 Esc 退出输入后再按 / 修改关键词"],
         );
         return;
     }
@@ -1374,6 +1378,7 @@ fn render_search_page(frame: &mut Frame, app: &mut App, area: Rect) {
         render_empty_state(frame, list_area, "⌕", "输入关键词开始搜索", &["支持歌曲 / 歌手 / 专辑 / 歌单 / 歌词", "也可以从历史记录或热门搜索中快速开始"]);
         return;
     }
-    let new_scroll = render_rows(frame, app, list_area, &rows, sel, scroll);
+    let follow_selection = !app.search.manual_scroll;
+    let new_scroll = render_rows(frame, app, list_area, &rows, sel, scroll, follow_selection);
     app.search.scroll = new_scroll;
 }

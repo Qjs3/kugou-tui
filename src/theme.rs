@@ -18,7 +18,7 @@ pub const BG_RGB: Rgb = (15, 23, 42);
 pub const PANEL_RGB: Rgb = (22, 31, 51);
 /// Bump when the dynamic cover palette algorithm changes so cached palettes
 /// from older versions are discarded on startup.
-pub const THEME_PALETTE_VERSION: u32 = 2;
+pub const THEME_PALETTE_VERSION: u32 = 3;
 
 /// Serializable snapshot of a fully derived palette so dynamic cover themes can
 /// be restored instantly on the next launch (avoiding a flash of midnight).
@@ -397,21 +397,21 @@ impl Theme {
         // seed's saturation so muted covers do not turn into vivid blue themes.
         let neutral = seed_chroma < 4.0;
         let hue = if neutral { 0.0 } else { lb.atan2(la).to_degrees() };
-        let strength = if neutral { 0.0 } else { ((seed_chroma - 4.0) / 24.0).clamp(0.0, 1.0) };
+        let strength = if neutral { 0.0 } else { ((seed_chroma - 4.0) / 20.0).clamp(0.0, 1.0) };
 
-        // MD3-style tonal palettes: primary/secondary follow the seed hue and
-        // tertiary rotates it; chroma is bounded gently and surfaces keep only
-        // a faint seed tint (no strong blue cast on photos or dark covers).
-        let primary_c = if neutral { 0.0 } else { 12.0 + 28.0 * strength };
-        let secondary_c = if neutral { 0.0 } else { 6.0 + 10.0 * strength };
-        let tertiary_c = if neutral { 0.0 } else { 8.0 + 16.0 * strength };
-        let neutral_c = if neutral { 0.0 } else { 0.2 + 2.8 * strength };
-        let nv_c = if neutral { 0.0 } else { 0.6 + 4.4 * strength };
+        // MD3-style tonal palettes: vivid accents (high chroma, slightly deeper
+        // tone) follow the seed hue while surfaces keep only a faint seed tint
+        // so photos and neutral covers never turn into a blue cast.
+        let primary_c = if neutral { 0.0 } else { 18.0 + 46.0 * strength };
+        let secondary_c = if neutral { 0.0 } else { 10.0 + 20.0 * strength };
+        let tertiary_c = if neutral { 0.0 } else { 14.0 + 32.0 * strength };
+        let neutral_c = if neutral { 0.0 } else { 0.3 + 2.7 * strength };
+        let nv_c = if neutral { 0.0 } else { 0.8 + 4.2 * strength };
 
-        let primary = tone(hue, primary_c, if neutral { 90.0 } else { 80.0 });
-        let on_primary = tone(hue, primary_c, if neutral { 15.0 } else { 20.0 });
+        let primary = tone(hue, primary_c, if neutral { 90.0 } else { 70.0 });
+        let on_primary = tone(hue, primary_c, if neutral { 15.0 } else { 18.0 });
         let primary_container = tone(hue, primary_c, 30.0);
-        let tertiary = tone(hue + 45.0, tertiary_c, 80.0);
+        let tertiary = tone(hue + 45.0, tertiary_c, if neutral { 90.0 } else { 70.0 });
         let secondary = tone(hue + 6.0, secondary_c, 80.0);
 
         // Dark scheme surfaces: neutral tones 6/10/15 with a subtle seed tint.
@@ -709,6 +709,18 @@ mod tests {
         let warm = Theme::from_cover((138, 123, 115));
         assert!(warm.accent_rgb.0 >= warm.accent_rgb.2, "warm muted cover accent: {:?}", warm.accent_rgb);
         assert!(warm.bg_rgb.0 >= warm.bg_rgb.2, "warm muted cover bg: {:?}", warm.bg_rgb);
+    }
+
+    #[test]
+    fn saturated_covers_produce_vivid_accents() {
+        for seed in [(220, 40, 60), (40, 200, 90), (40, 80, 220), (202, 118, 12)] {
+            let t = Theme::from_cover(seed);
+            let (_, a, b) = rgb_to_lab(t.accent_rgb);
+            let chroma = (a * a + b * b).sqrt();
+            assert!(chroma >= 40.0, "accent for {seed:?} should be vivid, got {chroma} ({:?})", t.accent_rgb);
+            let (_, ta, tb) = rgb_to_lab(t.accent2_rgb);
+            assert!((ta * ta + tb * tb).sqrt() >= 25.0, "accent2 should also be colourful for {seed:?}");
+        }
     }
 
     #[test]

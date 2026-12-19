@@ -302,7 +302,7 @@ pub fn hint_chips(app: &App) -> Vec<(String, String)> {
             } else {
                 vec![
                     chip(v, "选择"),
-                    chip(h, "切分类"),
+                    chip("O", "切分类"),
                     chip("Enter", "播放/打开"),
                     chip("/", "重新输入"),
                     chip("Esc", "返回"),

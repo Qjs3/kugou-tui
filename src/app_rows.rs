@@ -1058,7 +1058,7 @@ impl App {
     pub fn current_list_state(&self) -> ListState {
         match &self.route {
             Route::Home => self.home,
-            Route::Search => ListState { sel: self.search.sel, scroll: self.search.scroll },
+            Route::Search => ListState { sel: self.search.sel, scroll: self.search.scroll, manual_scroll: self.search.manual_scroll },
             Route::Rank => self.rank,
             Route::Recent => self.recent,
             Route::Favorites => self.favorites,
