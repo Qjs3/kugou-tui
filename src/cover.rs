@@ -118,12 +118,12 @@ pub fn decode_cover(key: &str, bytes: Vec<u8>) -> Result<DecodedCover, String> {
 
 /// Material-style dominant colour: quantise opaque pixels into coarse RGB
 /// buckets, prefer buckets that are both common and saturated, then average the
-/// original pixels inside the winning bucket. Falls back to blue for empty images.
+/// original pixels inside the winning bucket. Falls back to neutral grey for empty images.
 pub fn dominant_color(rgba: &[u8], width: u32, height: u32) -> (u8, u8, u8) {
     use std::collections::HashMap;
     let total = (width as usize).saturating_mul(height as usize);
     if total == 0 || rgba.len() < 4 {
-        return (37, 99, 235);
+        return (128, 128, 128);
     }
     let step = (total / 8192).max(1);
     // key -> (sum r, sum g, sum b, count, score)
@@ -157,7 +157,7 @@ pub fn dominant_color(rgba: &[u8], width: u32, height: u32) -> (u8, u8, u8) {
             sa.partial_cmp(&sb_).unwrap_or(std::cmp::Ordering::Equal)
         })
     else {
-        return (37, 99, 235);
+        return (128, 128, 128);
     };
     ((sr / n) as u8, (sg / n) as u8, (sb / n) as u8)
 }
@@ -489,7 +489,7 @@ mod tests {
         let raw = img.into_raw();
         let c = dominant_color(&raw, 20, 20);
         assert!(c.0 > 180 && c.1 < 90 && c.2 < 110, "expected red-dominant, got {c:?}");
-        assert_eq!(dominant_color(&[], 0, 0), (37, 99, 235));
+        assert_eq!(dominant_color(&[], 0, 0), (128, 128, 128));
     }
 
     #[test]

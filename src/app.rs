@@ -859,17 +859,39 @@ impl App {
 
         // Theme persistence: restore the last dynamic cover palette immediately
         // (and reuse cached per-cover palettes) so startup never flashes midnight.
-        let theme_cache: HashMap<String, ThemeCache> = store
-            .get_meta("theme_cache")
+        // Bumping the palette algorithm version invalidates old cached themes
+        // (e.g. grayscale covers that previously fell back to a blue seed).
+        let palette_version = store
+            .get_meta("theme_palette_version")
             .ok()
             .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        let theme_last: Option<ThemeCache> = store
-            .get_meta("theme_last")
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok());
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        let palette_current = palette_version >= crate::theme::THEME_PALETTE_VERSION;
+        if !palette_current {
+            let _ = store.set_meta("theme_cache", "{}");
+            let _ = store.set_meta("theme_last", "{}");
+            let _ = store.set_meta("theme_palette_version", &crate::theme::THEME_PALETTE_VERSION.to_string());
+        }
+        let theme_cache: HashMap<String, ThemeCache> = if palette_current {
+            store
+                .get_meta("theme_cache")
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        let theme_last: Option<ThemeCache> = if palette_current {
+            store
+                .get_meta("theme_last")
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str(&s).ok())
+        } else {
+            None
+        };
         let initial_theme = match cfg.ui.theme_mode() {
             ThemeMode::Midnight => Theme::midnight(),
             ThemeMode::Cover => theme_last.as_ref().map(Theme::from_cache).unwrap_or_else(Theme::midnight),
@@ -3035,7 +3057,9 @@ impl App {
             .and_then(|s| s.cover.as_deref())
             .filter(|reference| !reference.is_empty())
             .and_then(|reference| {
-                let path = crate::cover::cover_cache_path(&self.paths.covers_dir(), reference);
+                // cover_cache_path() appends the "covers" subdirectory itself,
+                // so pass the cache root (same base used by fetch_cover_cached).
+                let path = crate::cover::cover_cache_path(&self.paths.cache_dir, reference);
                 if path.is_file() {
                     Some(path_to_file_uri(&path))
                 } else {

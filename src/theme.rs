@@ -16,6 +16,9 @@ pub type Rgb = (u8, u8, u8);
 
 pub const BG_RGB: Rgb = (15, 23, 42);
 pub const PANEL_RGB: Rgb = (22, 31, 51);
+/// Bump when the dynamic cover palette algorithm changes so cached palettes
+/// from older versions are discarded on startup.
+pub const THEME_PALETTE_VERSION: u32 = 2;
 
 /// Serializable snapshot of a fully derived palette so dynamic cover themes can
 /// be restored instantly on the next launch (avoiding a flash of midnight).
@@ -389,21 +392,27 @@ impl Theme {
     pub fn from_cover(dominant: Rgb) -> Self {
         let (_, la, lb) = rgb_to_lab(dominant);
         let seed_chroma = (la * la + lb * lb).sqrt();
-        let hue = if seed_chroma < 0.5 { 264.0 } else { lb.atan2(la).to_degrees() };
+        // Grayscale / black-and-white / near-neutral covers must stay neutral:
+        // never invent a blue fallback hue. The chroma also scales with the
+        // seed's saturation so muted covers do not turn into vivid blue themes.
+        let neutral = seed_chroma < 4.0;
+        let hue = if neutral { 0.0 } else { lb.atan2(la).to_degrees() };
+        let strength = if neutral { 0.0 } else { ((seed_chroma - 4.0) / 24.0).clamp(0.0, 1.0) };
 
-        // MD3-style tonal palettes: hue changes per role, chroma is bounded to
-        // produce vivid yet harmonious accents and subtly tinted neutrals.
-        let primary_c = seed_chroma.clamp(30.0, 56.0);
-        let secondary_c = (primary_c * 0.45).clamp(12.0, 24.0);
-        let tertiary_c = (primary_c * 0.9).clamp(26.0, 50.0);
-        let neutral_c = (4.0 + seed_chroma * 0.06).clamp(4.0, 10.0);
-        let nv_c = (8.0 + seed_chroma * 0.10).clamp(8.0, 16.0);
+        // MD3-style tonal palettes: primary/secondary follow the seed hue and
+        // tertiary rotates it; chroma is bounded gently and surfaces keep only
+        // a faint seed tint (no strong blue cast on photos or dark covers).
+        let primary_c = if neutral { 0.0 } else { 12.0 + 28.0 * strength };
+        let secondary_c = if neutral { 0.0 } else { 6.0 + 10.0 * strength };
+        let tertiary_c = if neutral { 0.0 } else { 8.0 + 16.0 * strength };
+        let neutral_c = if neutral { 0.0 } else { 0.2 + 2.8 * strength };
+        let nv_c = if neutral { 0.0 } else { 0.6 + 4.4 * strength };
 
-        let primary = tone(hue, primary_c, 80.0);
-        let on_primary = tone(hue, primary_c, 20.0);
+        let primary = tone(hue, primary_c, if neutral { 90.0 } else { 80.0 });
+        let on_primary = tone(hue, primary_c, if neutral { 15.0 } else { 20.0 });
         let primary_container = tone(hue, primary_c, 30.0);
-        let tertiary = tone(hue + 58.0, tertiary_c, 80.0);
-        let secondary = tone(hue + 12.0, secondary_c, 80.0);
+        let tertiary = tone(hue + 45.0, tertiary_c, 80.0);
+        let secondary = tone(hue + 6.0, secondary_c, 80.0);
 
         // Dark scheme surfaces: neutral tones 6/10/15 with a subtle seed tint.
         let bg = tone(hue, neutral_c, 6.0);
@@ -671,6 +680,35 @@ mod tests {
             assert_ne!(t.panel_rgb, t.panel_hi_rgb);
             assert_ne!(t.panel_rgb, t.border_rgb);
         }
+    }
+
+    #[test]
+    fn grayscale_and_low_chroma_covers_produce_neutral_not_blue_themes() {
+        for seed in [(0, 0, 0), (10, 10, 10), (128, 128, 128), (165, 163, 162), (245, 245, 245)] {
+            let t = Theme::from_cover(seed);
+            // Every neutral surface/accent role should be (near-)achromatic,
+            // and in particular never blue-dominated.
+            for (name, c) in [
+                ("bg", t.bg_rgb),
+                ("panel", t.panel_rgb),
+                ("panel_hi", t.panel_hi_rgb),
+                ("border", t.border_rgb),
+                ("accent", t.accent_rgb),
+                ("accent2", t.accent2_rgb),
+                ("selection", t.selection_rgb),
+            ] {
+                let max = c.0.max(c.1).max(c.2) as i32;
+                let min = c.0.min(c.1).min(c.2) as i32;
+                assert!(max - min <= 4, "{name} for seed {seed:?} should be neutral, got {c:?}");
+                assert!(c.2 <= c.0.max(c.1) + 2, "{name} for seed {seed:?} must not lean blue: {c:?}");
+            }
+            assert!(contrast_ratio(t.accent_rgb, t.bg_rgb) >= 4.5);
+            assert!(contrast_ratio(t.text_rgb, t.bg_rgb) >= 4.5);
+        }
+        // A muted warm cover stays warm / low-chroma instead of becoming blue.
+        let warm = Theme::from_cover((138, 123, 115));
+        assert!(warm.accent_rgb.0 >= warm.accent_rgb.2, "warm muted cover accent: {:?}", warm.accent_rgb);
+        assert!(warm.bg_rgb.0 >= warm.bg_rgb.2, "warm muted cover bg: {:?}", warm.bg_rgb);
     }
 
     #[test]

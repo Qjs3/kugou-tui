@@ -2760,6 +2760,67 @@ fn dynamic_theme_is_cached_and_restored_on_next_launch() {
 }
 
 #[test]
+fn stale_old_blue_palette_cache_is_invalidated_on_startup() {
+    use kugou_tui::config::{ProviderKind, ThemeMode};
+    use kugou_tui::theme::{Theme, ThemeCache};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        config_file: tmp.path().join("config.toml"),
+        data_dir: tmp.path().join("data"),
+        cache_dir: tmp.path().join("cache"),
+    };
+    std::fs::create_dir_all(&paths.data_dir).unwrap();
+    let db_path = paths.data_dir.join("data.db");
+    let provider = Arc::new(MockProvider::new(tmp.path().join("audio")));
+    let mut cfg = Config::default();
+    cfg.provider.kind = ProviderKind::Mock;
+    cfg.ui.cover_protocol = CoverProtocol::Tile;
+    cfg.ui.set_theme_mode(ThemeMode::Cover);
+    cfg.download_dir = tmp.path().join("music").join("kugou-tui").display().to_string();
+
+    let store = Arc::new(SqliteStorage::open(&db_path).unwrap());
+    let old_theme = Theme::from_cover((37, 99, 235)).to_cache();
+    let cache: std::collections::HashMap<String, ThemeCache> =
+        [("old-cover".to_string(), old_theme.clone())].into_iter().collect();
+    store.set_meta("theme_cache", &serde_json::to_string(&cache).unwrap()).unwrap();
+    store.set_meta("theme_last", &serde_json::to_string(&old_theme).unwrap()).unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    let mut app = App::new(
+        cfg,
+        paths,
+        provider,
+        store,
+        AudioHandle::null(),
+        ResolvedAudio::Mock,
+        "Mock 模拟".into(),
+        true,
+        tx,
+        None,
+    );
+    // Old cached palette was dropped, so startup begins from midnight until a
+    // fresh cover palette is derived.
+    assert_eq!(app.theme, Theme::midnight());
+    assert!(app.theme_cache.is_empty());
+    assert!(app.theme_last.is_none());
+    let version = app.store.get_meta("theme_palette_version").unwrap();
+    assert_eq!(version.as_deref(), Some(kugou_tui::theme::THEME_PALETTE_VERSION.to_string().as_str()));
+
+    // Playing a song derives and caches the new palette.
+    app.play_songs(vec!["s01".into()], 0, 0);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.cover_loaded.is_none() && Instant::now() < deadline {
+        if let Ok(msg) = rx.recv_timeout(Duration::from_millis(20)) {
+            app.update(msg);
+        }
+    }
+    let accent = app.cover_loaded.as_ref().expect("cover loaded").accent;
+    assert_eq!(app.theme, Theme::from_cover(accent));
+    assert_eq!(app.theme.name, "cover");
+}
+
+#[test]
 fn playlist_multi_select_edit_mode_keyboard_mouse_hints_and_confirm_remove() {
     let mut h = Harness::new(true);
     h.app
@@ -3469,6 +3530,12 @@ fn desktop_integration_settings_tray_actions_and_mpris_commands() {
     assert_eq!(snap.duration_ms, 36_000);
     assert_eq!(snap.playback_status, "Playing");
     assert!(snap.playing);
+    // MPRIS artwork: point at the actual disk-cached PNG (single covers/ dir).
+    let art_url = snap.art_url.as_deref().expect("mpris:artUrl should be populated once the cover is cached");
+    assert!(art_url.starts_with("file://"), "artUrl should be a file URI: {art_url}");
+    let art_path = std::path::PathBuf::from(art_url.strip_prefix("file://").unwrap());
+    assert!(art_path.is_file(), "artUrl file must exist: {}", art_path.display());
+    assert!(art_path.starts_with(h.app.paths.cache_dir.join("covers")), "artUrl should live in <cache>/covers: {}", art_path.display());
     assert_eq!(snap.loop_status, "Playlist");
     assert!(!snap.shuffle);
     assert!(snap.can_go_next && snap.can_go_previous);

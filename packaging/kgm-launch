@@ -13,5 +13,5 @@ exec kitty \
   -o draw_window_borders_for_single_window=no \
   -o hide_window_decorations=yes \
   -o tab_bar_style=hidden \
-  -o confirm_os_window_close=0 \
+  -o confirm_os_window_close=1 \
   -e /usr/bin/kgm "$@"

@@ -56,13 +56,13 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 cd /home/evan/Project/kugou-tui/packaging/arch
 makepkg -f          # 生成 kgm-<版本>-<pkgrel>-x86_64.pkg.tar.zst
 # 可选：直接安装到本机
-sudo pacman -U ./kgm-0.1.0-15-x86_64.pkg.tar.zst
+sudo pacman -U ./kgm-0.1.0-16-x86_64.pkg.tar.zst
 # 或者构建 + 安装依赖 + 安装：makepkg -sfi
 # 跳过测试快速打包：makepkg -f --nocheck
 ```
 
 - 安装内容：`/usr/bin/kgm`、`/usr/bin/kgm-launch`、桌面入口 `/usr/share/applications/kgm.desktop`、MIT 许可证、README、示例配置与会话样例（`/usr/share/doc/kgm/`）
-- 桌面入口通过 `kgm-launch` 启动 `kitty --class kgm`，并覆盖 `window_padding_width=0` / `single_window_padding_width=0` / `window_margin_width=0` / `window_border_width=0` / `draw_window_borders_for_single_window=no` / `hide_window_decorations=yes` / `tab_bar_style=hidden`，在无四周背景边框的 Kitty 窗口中启动 kgm（保留用户字体与配色）；同时为每个实例开启独立的 `--listen-on=unix:@kgm-<pid>` 与 `allow_remote_control=socket`，供托盘图标启用时隐藏/恢复主窗口
+- 桌面入口通过 `kgm-launch` 启动 `kitty --class kgm`，并覆盖 `window_padding_width=0` / `single_window_padding_width=0` / `window_margin_width=0` / `window_border_width=0` / `draw_window_borders_for_single_window=no` / `hide_window_decorations=yes` / `tab_bar_style=hidden`，在无四周背景边框的 Kitty 窗口中启动 kgm（保留用户字体与配色）；同时为每个实例开启独立的 `--listen-on=unix:@kgm-<pid>` 与 `allow_remote_control=socket`，供托盘图标启用时隐藏/恢复主窗口；并保留 `confirm_os_window_close=1`，通过窗口管理器快捷键（如 Mod+Q）或关闭窗口时会先弹出 kitty 关闭确认，避免误触直接关闭
 - 依赖：`glibc`、`gcc-libs`；构建依赖：`cargo`、`rust`、`gcc`；可选依赖：`mpv`（播放）、`ffmpeg`（mpv 频谱）、`kitty`（无边框桌面启动）
 - 发布新版本时同步修改 `Cargo.toml` 与 `packaging/arch/PKGBUILD` 的 `pkgver`（以及需要时的 `pkgrel`），然后重新 `makepkg -f`
 - `.SRCINFO` 已生成：`makepkg --printsrcinfo > .SRCINFO`
@@ -112,8 +112,8 @@ sudo pacman -U ./kgm-0.1.0-15-x86_64.pkg.tar.zst
 | 首页每日推荐 / 最近播放 / 专辑 / 歌手页 | 首页（发现）只显示「每日推荐」与「最近播放」两个区块：在线模式每日推荐调用**酷狗概念版（Lite）在线接口** `POST http://everydayrec.service.kugou.com/everyday_song_recommend`（`platform=android`、Lite `appid=3116`/`clientver=11520` 签名，登录后个性化，匿名也可用；返回 30 首）；Mock 离线模式使用 Provider 内置的确定性轮换兜底。当日结果缓存到 SQLite `meta.daily_recs`（按日期与 provider 失效），启动先用缓存再后台刷新，Home 按 `r` 可手动刷新。最近播放展示最近 8 条；专辑页、歌手页保留。排行榜与分类浏览不再作为顶部 tab / 侧边栏入口 / 数字快捷键，`B` 快捷键也已移除 |
 | 加入歌单弹层 | 已实现（搜索、复选、新建并加入、确认、乐观更新） |
 | 账户：手机/邮箱/扫码登录入口、资料、多端同步、VIP 领取 | 默认 Mock 模式：离线 MockAuth 完整实现扫码（伪二维码 + Enter 确认）/短信（123456）/邮箱+密码、个人资料与退出、登录成功自动领 VIP、`AuthState` 持久化。`--provider kugou` 在线模式：真实酷狗 Web 二维码登录（`/v2/qrcode` + `/v2/get_userinfo_qrcode`），终端显示真二维码，2 秒轮询等待扫码/已扫码/成功/过期，成功后原子保存 `kugou_session.json`（0600）并自动领取每日 VIP；真实短信/邮箱登录暂未启用。**云同步（在线模式）**：与酷狗账号云端「我喜欢」和自建歌单双向同步，收藏/歌单增删实时回写云端；Mock 模式保留本地共享目录/HTTP 端点同步 |
-| 后台播放 / 桌面集成 | **MPRIS 2**（`org.mpris.MediaPlayer2.kgm`，设置默认开启，可关闭）：`org.mpris.MediaPlayer2` + `Player` 接口，支持播放/暂停/切歌/停止/Seek/SetPosition/音量/循环/随机/倍速，暴露 PlaybackStatus、Metadata（曲名/歌手/专辑/封面/时长）、Position 等属性并发出 PropertiesChanged；**托盘图标**（设置默认关闭）：StatusNotifierItem + dbusmenu，关闭主窗口后继续播放（桌面入口的 kitty 实例通过私有 remote socket 隐藏/恢复窗口），左键打开首页，右键菜单：继续/暂停、下一首、上一首、设置、退出 |
-| 主题与动态取色 | **整体界面 Material Design 3 动态取色**：由封面主色生成 CIELAB 色调板（primary / tertiary / neutral / neutral-variant / error），推导整屏背景、面板、高级面板、边框、悬停/选中、正文/次要/弱化文字、语义色与强调色，不只是重点色；同时保持 WCAG AA 文本对比度（设置页「主题模式」弹窗切换并持久化，换封面自动换色）。每次动态取色按封面缓存到 SQLite（`meta.theme_cache`），并保存最后一次调色板（`meta.theme_last`），下次启动立即恢复，不会先闪默认 midnight 主题。另内置两套系统主题：`terminal16` 仅使用终端 16 色 ANSI 调色盘、`terminal256` 仅使用 256 色 xterm 调色盘，让界面配色跟随终端配色方案 |
+| 后台播放 / 桌面集成 | **MPRIS 2**（`org.mpris.MediaPlayer2.kgm`，设置默认开启，可关闭）：`org.mpris.MediaPlayer2` + `Player` 接口，支持播放/暂停/切歌/停止/Seek/SetPosition/音量/循环/随机/倍速，暴露 PlaybackStatus、Metadata（曲名/歌手/专辑/封面 `mpris:artUrl` 指向磁盘缓存的 PNG / 时长）、Position 等属性并发出 PropertiesChanged；**托盘图标**（设置默认关闭）：StatusNotifierItem + dbusmenu，关闭主窗口后继续播放（桌面入口的 kitty 实例通过私有 remote socket 隐藏/恢复窗口），左键打开首页，右键菜单：继续/暂停、下一首、上一首、设置、退出 |
+| 主题与动态取色 | **整体界面 Material Design 3 动态取色**：由封面主色生成 CIELAB 色调板（primary / secondary / tertiary / neutral / neutral-variant / error），推导整屏背景、面板、高级面板、边框、悬停/选中、正文/次要/弱化文字、语义色与强调色，不只是重点色；同时保持 WCAG AA 文本对比度（设置页「主题模式」弹窗切换并持久化，换封面自动换色）。**黑白 / 低饱和封面改为中性单色 MD3 方案**（不再回退成蓝色种子），其余封面的表面只保留轻微种子色染色、强调色随种子饱和度缩放，避免整体偏蓝；调色板算法版本升级会自动失效旧缓存。每次动态取色按封面缓存到 SQLite（`meta.theme_cache`），并保存最后一次调色板（`meta.theme_last`），下次启动立即恢复，不会先闪默认 midnight 主题。另内置两套系统主题：`terminal16` 仅使用终端 16 色 ANSI 调色盘、`terminal256` 仅使用 256 色 xterm 调色盘，让界面配色跟随终端配色方案 |
 
 ### P1 / P2 / P3 扩展能力（本轮新增）
 
