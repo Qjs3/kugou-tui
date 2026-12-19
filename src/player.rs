@@ -302,6 +302,48 @@ impl Player {
         self.stop_effects(true)
     }
 
+    /// Explicit pause (MPRIS/tray). Returns no effects when already paused/idle.
+    pub fn pause(&mut self) -> Vec<PlayerEffect> {
+        if matches!(self.state, PlayerState::Playing) {
+            self.state = PlayerState::Paused;
+            vec![PlayerEffect::Audio(AudioCmd::Pause), PlayerEffect::Persist]
+        } else {
+            vec![]
+        }
+    }
+
+    /// Explicit play (MPRIS/tray): resumes when paused, restarts current/queue
+    /// from the beginning when stopped, no-op while already playing.
+    pub fn play(&mut self) -> Vec<PlayerEffect> {
+        match &self.state {
+            PlayerState::Playing | PlayerState::Loading { .. } | PlayerState::Buffering => vec![],
+            PlayerState::Paused => {
+                self.state = PlayerState::Playing;
+                vec![PlayerEffect::Audio(AudioCmd::Play), PlayerEffect::Persist]
+            }
+            PlayerState::Error { .. } => self.retry_current(),
+            PlayerState::Idle => {
+                if let Some(i) = self.current {
+                    if i < self.queue.len() {
+                        return self.play_index(i, 0, true);
+                    }
+                }
+                if !self.queue.is_empty() {
+                    return self.play_index(0, 0, true);
+                }
+                vec![]
+            }
+        }
+    }
+
+    /// Stop playback while keeping the queue/current item for a later Play.
+    pub fn stop(&mut self) -> Vec<PlayerEffect> {
+        if self.state == PlayerState::Idle && self.current.is_none() {
+            return vec![];
+        }
+        self.stop_effects(false)
+    }
+
     pub fn toggle(&mut self) -> Vec<PlayerEffect> {
         match &self.state {
             PlayerState::Playing => {
@@ -314,12 +356,22 @@ impl Player {
             }
             PlayerState::Error { .. } => self.retry_current(),
             PlayerState::Idle => {
-                if self.current.is_none() && !self.queue.is_empty() {
-                    return self.play_index(0, 0, true);
+                if self.current.is_some() || !self.queue.is_empty() {
+                    return self.play();
                 }
                 vec![]
             }
             _ => vec![],
+        }
+    }
+
+    /// True when playback is intended to be running (Playing, or loading/
+    /// buffering a track that was started with autoplay).
+    pub fn is_playing_intent(&self) -> bool {
+        match &self.state {
+            PlayerState::Playing => true,
+            PlayerState::Loading { .. } | PlayerState::Buffering => !self.pause_on_start,
+            _ => false,
         }
     }
 

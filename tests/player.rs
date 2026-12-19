@@ -338,3 +338,28 @@ fn playback_events_do_not_advance_position_while_loading_or_seeking_guard() {
     p.on_audio_event(AudioEvent::Position(999_999));
     assert_eq!(p.position_ms, 9_999);
 }
+
+#[test]
+fn explicit_pause_play_stop_and_idle_toggle_restarts_current() {
+    let mut p = player_with_queue();
+    p.on_audio_event(AudioEvent::Started { duration_ms: Some(30_000) });
+    let stop = p.stop();
+    assert_eq!(p.state, PlayerState::Idle);
+    assert_eq!(p.current_song_id(), Some("s1"), "stop keeps current track for Play");
+    assert!(audio_cmds(&stop).contains(&"stop".to_string()));
+    // toggle from Idle restarts the current track.
+    let eff = p.toggle();
+    assert!(matches!(p.state, PlayerState::Loading { .. }));
+    assert_eq!(load_effects(&eff)[0].1, "s1");
+    p.on_audio_event(AudioEvent::Started { duration_ms: Some(30_000) });
+    // explicit pause / play are idempotent.
+    assert_eq!(audio_cmds(&p.pause()), vec!["pause"]);
+    assert!(p.pause().is_empty());
+    assert_eq!(audio_cmds(&p.play()), vec!["play"]);
+    assert!(p.play().is_empty());
+    // play from Stopped restarts current from the start.
+    p.stop();
+    let eff = p.play();
+    assert!(matches!(p.state, PlayerState::Loading { .. }));
+    assert_eq!(load_effects(&eff)[0].2, 0);
+}

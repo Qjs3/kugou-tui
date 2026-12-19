@@ -137,7 +137,15 @@ fn config_defaults_roundtrip() {
     assert_eq!(parsed.effective_download_dir(), kugou_tui::config::default_download_dir());
     assert!(parsed.download_embed_lyrics);
     assert!(parsed.download_embed_cover);
+    // Desktop integrations: tray off by default, MPRIS on by default.
+    assert!(!parsed.tray_enabled);
+    assert!(parsed.mpris_enabled);
     let mut custom = Config::default();
+    custom.tray_enabled = true;
+    custom.mpris_enabled = false;
+    let parsed_integrations = Config::from_toml_str(&custom.to_toml_string()).unwrap();
+    assert!(parsed_integrations.tray_enabled);
+    assert!(!parsed_integrations.mpris_enabled);
     custom.download_dir = "/tmp/kgm-custom-downloads".into();
     assert_eq!(custom.effective_download_dir(), std::path::PathBuf::from("/tmp/kgm-custom-downloads"));
     let parsed_custom = Config::from_toml_str(&custom.to_toml_string()).unwrap();
@@ -171,6 +179,8 @@ type = "mock"
     assert_eq!(cfg.playback.mode, PlayMode::Shuffle);
     // v0->v3 migration: old default `mock` provider becomes online `kugou`.
     assert_eq!(cfg.provider.kind, ProviderKind::Kugou);
+    assert!(!cfg.tray_enabled);
+    assert!(cfg.mpris_enabled);
     // defaults filled for missing sections
     assert_eq!(cfg.playback.quality, Quality::High);
     assert_eq!(cfg.audio.backend, AudioBackendKind::Auto);

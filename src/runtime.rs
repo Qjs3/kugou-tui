@@ -18,6 +18,9 @@ use crate::audio::mock::MockAudioBackend;
 use crate::audio::mpv::MpvBackend;
 use crate::audio::{spawn_audio_backend, AudioBackend, AudioEvent, AudioHandle};
 use crate::config::{AudioBackendKind, Config, Paths, ProviderKind};
+use crate::mpris::MprisService;
+use crate::tray::TrayService;
+use crate::window::WindowController;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunExit {
@@ -69,6 +72,64 @@ fn overlay_signature(app: &App) -> u16 {
 fn force_full_repaint<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result<(), B::Error> {
     let size = terminal.size()?;
     terminal.resize(Rect::new(0, 0, size.width, size.height))
+}
+
+/// Owns the optional runtime desktop integrations (MPRIS + tray icon). They
+/// follow the corresponding Settings toggles live without restarting the app.
+struct Integrations {
+    mpris: Option<MprisService>,
+    tray: Option<TrayService>,
+    tray_attempted: bool,
+}
+
+impl Integrations {
+    fn new() -> Self {
+        Self { mpris: None, tray: None, tray_attempted: false }
+    }
+
+    fn sync(&mut self, app: &mut App, tx: &Sender<Msg>) {
+        let snapshot = app.mpris_snapshot();
+
+        if app.cfg.mpris_enabled {
+            if self.mpris.is_none() {
+                self.mpris = Some(MprisService::start(tx.clone(), snapshot.clone()));
+            }
+        } else if let Some(service) = self.mpris.take() {
+            service.shutdown();
+        }
+        if let Some(service) = self.mpris.as_ref() {
+            service.update(&snapshot);
+        }
+
+        if app.cfg.tray_enabled {
+            if self.tray.is_none() && !self.tray_attempted {
+                self.tray_attempted = true;
+                match TrayService::start(tx.clone(), &snapshot) {
+                    Ok(service) => {
+                        tracing::info!("tray icon started");
+                        self.tray = Some(service);
+                    }
+                    Err(e) => {
+                        tracing::warn!("tray icon unavailable: {e}");
+                        app.toast(format!("托盘图标不可用：{e}"), true);
+                    }
+                }
+            }
+        } else {
+            self.tray_attempted = false;
+            if let Some(service) = self.tray.take() {
+                service.shutdown();
+                tracing::info!("tray icon stopped");
+            }
+        }
+        if let Some(service) = self.tray.as_mut() {
+            service.update(&snapshot);
+        }
+    }
+
+    fn tray_available(&self) -> bool {
+        self.tray.as_ref().map(|t| !t.is_closed()).unwrap_or(false)
+    }
 }
 
 pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
@@ -172,7 +233,7 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
         kind,
         label,
         viz_supported,
-        tx,
+        tx.clone(),
         startup_notice,
     );
     let mut compositor = KittyCompositor::new();
@@ -180,6 +241,10 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
     let mut force_cover_reemit = false;
     let mut last_overlay_sig = overlay_signature(&app);
     let mut last_theme = app.theme;
+    let mut integrations = Integrations::new();
+    let window = WindowController::detect();
+    let mut window_hidden = false;
+    let mut background_mode = false;
 
     let result = (|| -> Result<(), String> {
         loop {
@@ -198,7 +263,10 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
                     Err(_) => break,
                 }
             }
-            if event::poll(Duration::from_millis(if got { 0 } else { 16 })).map_err(|e| format!("事件轮询失败: {e}"))? {
+            if !background_mode
+                && event::poll(Duration::from_millis(if got { 0 } else { 16 }))
+                    .map_err(|e| format!("事件轮询失败: {e}"))?
+            {
                 let ev = event::read().map_err(|e| format!("读取事件失败: {e}"))?;
                 match ev {
                     Event::Key(key) => app.update(Msg::Key(key)),
@@ -213,6 +281,10 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
                     _ => {}
                 }
                 got = true;
+            } else if background_mode && !got {
+                // Keep CPU use low while running headless in a plain terminal
+                // that cannot hide its window; tray/MPRIS messages wake us via rx.
+                std::thread::sleep(Duration::from_millis(16));
             }
             // Run faster ticks while the lyrics are smoothly animating so the
             // scroll glides line-by-line (~60 fps) instead of jumping at 90 ms.
@@ -221,10 +293,68 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
                 app.update(Msg::Tick);
                 last_tick = Instant::now();
             }
+            integrations.sync(&mut app, &tx);
+
+            if app.hide_requested {
+                app.hide_requested = false;
+                if integrations.tray_available() {
+                    app.persist_player();
+                    app.save_config();
+                    if window.hide() {
+                        // The kitty OS window is hidden; keep the process (and
+                        // audio/tray/MPRIS) running without repainting.
+                        window_hidden = true;
+                        background_mode = false;
+                        app.dirty = true;
+                        tracing::info!("main window hidden to tray");
+                    } else {
+                        // Fallback for terminals without kitty remote control:
+                        // leave the alternate screen and keep running headless.
+                        if let Some(bytes) = compositor.clear_escape() {
+                            let backend = terminal.backend_mut();
+                            let _ = backend.write_all(&bytes);
+                            let _ = backend.flush();
+                        }
+                        let _ = disable_raw_mode();
+                        let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+                        window_hidden = true;
+                        background_mode = true;
+                        app.dirty = true;
+                        tracing::info!("main window hidden in background mode (no kitty remote control)");
+                    }
+                } else {
+                    app.toast("托盘图标不可用，无法隐藏主窗口", true);
+                    app.dirty = true;
+                }
+            }
+
+            if app.show_ui_requested {
+                app.show_ui_requested = false;
+                if window_hidden || background_mode {
+                    if background_mode {
+                        let _ = enable_raw_mode();
+                        let _ = execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture);
+                        background_mode = false;
+                    } else {
+                        let _ = window.show();
+                    }
+                    window_hidden = false;
+                    tracing::info!("main window shown from tray/MPRIS");
+                    // The terminal contents may be stale while hidden; repaint
+                    // every cell and re-send kitty covers.
+                    let _ = force_full_repaint(&mut terminal);
+                    force_cover_reemit = true;
+                    app.dirty = true;
+                } else {
+                    // Already visible: bring the window to the foreground.
+                    let _ = window.show();
+                }
+            }
+
             if app.quit || app.restart_requested {
                 break;
             }
-            if app.dirty || got {
+            if !window_hidden && !background_mode && (app.dirty || got) {
                 let overlay_sig = overlay_signature(&app);
                 let theme_changed = app.theme != last_theme;
                 last_theme = app.theme;
@@ -261,11 +391,14 @@ pub fn run(cfg: Config, paths: Paths) -> Result<RunExit, String> {
         Ok(())
     })();
 
-    // Clear any Kitty image before restoring the terminal.
-    if let Some(bytes) = compositor.clear_escape() {
-        let backend = terminal.backend_mut();
-        let _ = backend.write_all(&bytes);
-        let _ = backend.flush();
+    // Clear any Kitty image before restoring the terminal (unless the
+    // alternate screen was already left in headless fallback mode).
+    if !background_mode {
+        if let Some(bytes) = compositor.clear_escape() {
+            let backend = terminal.backend_mut();
+            let _ = backend.write_all(&bytes);
+            let _ = backend.flush();
+        }
     }
     app.persist_player();
     app.save_config();

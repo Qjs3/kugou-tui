@@ -409,6 +409,10 @@ pub struct Config {
     pub download_embed_lyrics: bool,
     /// Embed album cover art into downloaded audio tags.
     pub download_embed_cover: bool,
+    /// Enable the desktop tray icon; closing the main window keeps playback alive.
+    pub tray_enabled: bool,
+    /// Expose MPRIS D-Bus media controls.
+    pub mpris_enabled: bool,
     pub ui: UiConfig,
     pub playback: PlaybackConfig,
     pub lyrics: LyricsConfig,
@@ -425,6 +429,8 @@ impl Default for Config {
             download_dir: String::new(),
             download_embed_lyrics: true,
             download_embed_cover: true,
+            tray_enabled: false,
+            mpris_enabled: true,
             ui: UiConfig::default(),
             playback: PlaybackConfig::default(),
             lyrics: LyricsConfig::default(),

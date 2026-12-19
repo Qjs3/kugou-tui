@@ -1,6 +1,6 @@
 # kgm — 酷狗音乐概念版 TUI 客户端
 
-终端里的音乐播放器：**键盘优先、鼠标可选、逐句歌词、底部全局播放条**，内置一套完全离线、可真实出声的 Mock 曲库，并复刻了 [e-cells/E-cells-Music](https://github.com/e-cells/E-cells-Music) 的**每日 VIP 自动领取**流程（Mock 演示 + 酷狗真实协议实现）。在线模式支持真实酷狗 App 扫码登录（终端真二维码）、在线搜索歌曲、解析播放地址、KRC 逐字歌词与在线封面，并把**喜欢的音乐和自建歌单同步到酷狗云端**。封面自动检测：Kitty 终端显示 Kitty 像素图（在线 JPEG 封面自动转 PNG 后发送），其他终端显示 Unicode 半块真实图像。歌词自动平滑滚动，右下角有译文显示按钮（`T`/`Y`）。**所有配置都可在 TUI 的「设置」页（按 `8`）分类修改并自动保存**（调试/技术项集中在「调试（Debug）」独立分区），无需启动参数或手动编辑配置文件。
+终端里的音乐播放器：**键盘优先、鼠标可选、逐句歌词、底部全局播放条**，内置一套完全离线、可真实出声的 Mock 曲库，并复刻了 [e-cells/E-cells-Music](https://github.com/e-cells/E-cells-Music) 的**每日 VIP 自动领取**流程（Mock 演示 + 酷狗真实协议实现）。在线模式支持真实酷狗 App 扫码登录（终端真二维码）、在线搜索歌曲、解析播放地址、KRC 逐字歌词与在线封面，并把**喜欢的音乐和自建歌单同步到酷狗云端**。封面自动检测：Kitty 终端显示 Kitty 像素图（在线 JPEG 封面自动转 PNG 后发送），其他终端显示 Unicode 半块真实图像。歌词自动平滑滚动，右下角有译文显示按钮（`T`/`Y`）。支持**桌面托盘图标**（设置默认关闭；开启后关闭主窗口继续后台播放，左键打开首页，右键菜单：继续/暂停、下一首、上一首、设置、退出）与 **MPRIS 2 D-Bus 媒体控制**（设置默认开启，`org.mpris.MediaPlayer2.kgm`，可用 playerctl / 桌面媒体键控制）。**所有配置都可在 TUI 的「设置」页（按 `8`）分类修改并自动保存**（调试/技术项集中在「调试（Debug）」独立分区），无需启动参数或手动编辑配置文件。
 
 > 本项目为学习交流用途；Mock 曲库（12 首合成音频、封面、歌词）全部由脚本从零生成，无第三方版权素材。真实酷狗接口仅调用账号自身可领取的每日 VIP 福利，不绕过付费 / VIP 限制。
 
@@ -56,13 +56,13 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 cd /home/evan/Project/kugou-tui/packaging/arch
 makepkg -f          # 生成 kgm-<版本>-<pkgrel>-x86_64.pkg.tar.zst
 # 可选：直接安装到本机
-sudo pacman -U ./kgm-0.1.0-14-x86_64.pkg.tar.zst
+sudo pacman -U ./kgm-0.1.0-15-x86_64.pkg.tar.zst
 # 或者构建 + 安装依赖 + 安装：makepkg -sfi
 # 跳过测试快速打包：makepkg -f --nocheck
 ```
 
-- 安装内容：`/usr/bin/kgm`、桌面入口 `/usr/share/applications/kgm.desktop`、MIT 许可证、README、示例配置与会话样例（`/usr/share/doc/kgm/`）
-- 桌面入口使用 `kitty --class kgm` 并覆盖 `window_padding_width=0` / `single_window_padding_width=0` / `window_margin_width=0` / `window_border_width=0` / `draw_window_borders_for_single_window=no` / `hide_window_decorations=yes` / `tab_bar_style=hidden`，在无四周背景边框的 Kitty 窗口中启动 kgm（保留用户字体与配色）
+- 安装内容：`/usr/bin/kgm`、`/usr/bin/kgm-launch`、桌面入口 `/usr/share/applications/kgm.desktop`、MIT 许可证、README、示例配置与会话样例（`/usr/share/doc/kgm/`）
+- 桌面入口通过 `kgm-launch` 启动 `kitty --class kgm`，并覆盖 `window_padding_width=0` / `single_window_padding_width=0` / `window_margin_width=0` / `window_border_width=0` / `draw_window_borders_for_single_window=no` / `hide_window_decorations=yes` / `tab_bar_style=hidden`，在无四周背景边框的 Kitty 窗口中启动 kgm（保留用户字体与配色）；同时为每个实例开启独立的 `--listen-on=unix:@kgm-<pid>` 与 `allow_remote_control=socket`，供托盘图标启用时隐藏/恢复主窗口
 - 依赖：`glibc`、`gcc-libs`；构建依赖：`cargo`、`rust`、`gcc`；可选依赖：`mpv`（播放）、`ffmpeg`（mpv 频谱）、`kitty`（无边框桌面启动）
 - 发布新版本时同步修改 `Cargo.toml` 与 `packaging/arch/PKGBUILD` 的 `pkgver`（以及需要时的 `pkgrel`），然后重新 `makepkg -f`
 - `.SRCINFO` 已生成：`makepkg --printsrcinfo > .SRCINFO`
@@ -112,12 +112,12 @@ sudo pacman -U ./kgm-0.1.0-14-x86_64.pkg.tar.zst
 | 首页每日推荐 / 最近播放 / 专辑 / 歌手页 | 首页（发现）只显示「每日推荐」与「最近播放」两个区块：在线模式每日推荐调用**酷狗概念版（Lite）在线接口** `POST http://everydayrec.service.kugou.com/everyday_song_recommend`（`platform=android`、Lite `appid=3116`/`clientver=11520` 签名，登录后个性化，匿名也可用；返回 30 首）；Mock 离线模式使用 Provider 内置的确定性轮换兜底。当日结果缓存到 SQLite `meta.daily_recs`（按日期与 provider 失效），启动先用缓存再后台刷新，Home 按 `r` 可手动刷新。最近播放展示最近 8 条；专辑页、歌手页保留。排行榜与分类浏览不再作为顶部 tab / 侧边栏入口 / 数字快捷键，`B` 快捷键也已移除 |
 | 加入歌单弹层 | 已实现（搜索、复选、新建并加入、确认、乐观更新） |
 | 账户：手机/邮箱/扫码登录入口、资料、多端同步、VIP 领取 | 默认 Mock 模式：离线 MockAuth 完整实现扫码（伪二维码 + Enter 确认）/短信（123456）/邮箱+密码、个人资料与退出、登录成功自动领 VIP、`AuthState` 持久化。`--provider kugou` 在线模式：真实酷狗 Web 二维码登录（`/v2/qrcode` + `/v2/get_userinfo_qrcode`），终端显示真二维码，2 秒轮询等待扫码/已扫码/成功/过期，成功后原子保存 `kugou_session.json`（0600）并自动领取每日 VIP；真实短信/邮箱登录暂未启用。**云同步（在线模式）**：与酷狗账号云端「我喜欢」和自建歌单双向同步，收藏/歌单增删实时回写云端；Mock 模式保留本地共享目录/HTTP 端点同步 |
-| 后台播放 / 锁屏控制 | `MediaControls` trait + `NoopMediaControls`（终端默认）+ `RecordingMediaControls`（测试/参考适配器）已实现；MPRIS / SMTC 等桌面 D-Bus 适配器未接 |
+| 后台播放 / 桌面集成 | **MPRIS 2**（`org.mpris.MediaPlayer2.kgm`，设置默认开启，可关闭）：`org.mpris.MediaPlayer2` + `Player` 接口，支持播放/暂停/切歌/停止/Seek/SetPosition/音量/循环/随机/倍速，暴露 PlaybackStatus、Metadata（曲名/歌手/专辑/封面/时长）、Position 等属性并发出 PropertiesChanged；**托盘图标**（设置默认关闭）：StatusNotifierItem + dbusmenu，关闭主窗口后继续播放（桌面入口的 kitty 实例通过私有 remote socket 隐藏/恢复窗口），左键打开首页，右键菜单：继续/暂停、下一首、上一首、设置、退出 |
 | 主题与动态取色 | **整体界面 Material Design 3 动态取色**：由封面主色生成 CIELAB 色调板（primary / tertiary / neutral / neutral-variant / error），推导整屏背景、面板、高级面板、边框、悬停/选中、正文/次要/弱化文字、语义色与强调色，不只是重点色；同时保持 WCAG AA 文本对比度（设置页「主题模式」弹窗切换并持久化，换封面自动换色）。每次动态取色按封面缓存到 SQLite（`meta.theme_cache`），并保存最后一次调色板（`meta.theme_last`），下次启动立即恢复，不会先闪默认 midnight 主题。另内置两套系统主题：`terminal16` 仅使用终端 16 色 ANSI 调色盘、`terminal256` 仅使用 256 色 xterm 调色盘，让界面配色跟随终端配色方案 |
 
 ### P1 / P2 / P3 扩展能力（本轮新增）
 
-> 说明：在线模式（`--provider kugou`）已接入真实酷狗扫码登录、在线搜索/播放地址/歌词/封面、酷狗云端歌单与「我喜欢」双向同步（见第 6 节）；真实短信/邮箱登录、在线专辑/歌手/榜单与 MPRIS D-Bus 仍未接入；其余功能均为可直接使用、可自动测试的本地实现，离线即可完整体验。
+> 说明：在线模式（`--provider kugou`）已接入真实酷狗扫码登录、在线搜索/播放地址/歌词/封面、酷狗云端歌单与「我喜欢」双向同步（见第 6 节）；真实短信/邮箱登录、在线专辑/歌手/榜单仍未接入；MPRIS 2 与托盘图标已接入（见下）；其余功能均为可直接使用、可自动测试的本地实现，离线即可完整体验。
 
 - **离线下载与缓存（P1）**：`src/download.rs` 实现真实下载 worker —— Mock/已缓存音源按 16KB 分块复制，HTTP(S) 远程流使用 `Range` 断点续传，进度事件约 20/s 回传，支持暂停/取消（保留 `.part`）、恢复/重试、删除任务与文件；任务持久化在 SQLite `downloads` 表，重启时未完成任务自动标记为「已暂停」可恢复；`Shift+D`（或主界面/播放条目标 + `D`）下载选中/当前歌曲（当前音质），下载页顶部动作行「下载当前目标歌曲」提供鼠标路径；默认下载到用户音乐文件夹下的 `kugou-tui` 目录，可在设置页「下载与存储」中自定义下载目录（留空恢复默认，支持 `~` 展开，保存后新下载立即生效）；**离线优先**：已完成下载的歌曲直接从下载文件加载，不经过 Provider；播放时后台预加载下一首音源的缓存/URL；下载页 `Enter` 播放/恢复/重试、`C` 暂停/继续、`X`/`Delete` 删除。`tests/ui_snapshots.rs` 覆盖完整下载→离线播放（删除 Provider 缓存后仍可播放）→删除，以及暂停/恢复/取消；`src/download.rs` 单测覆盖本地复制、进度单调、断点续传、取消与失败。
 - **账号与登录（P1）**：新增 `src/auth.rs`：`AuthBackend` trait + `MockAuth` 完整离线实现 —— 扫码（终端伪二维码 + `Enter` 模拟已扫码确认，`R` 刷新，酷狗/微信入口）、手机号验证码（`Tab` 到「发送验证码」，演示验证码 `123456`，校验手机号）、邮箱 + 密码（合法邮箱 + ≥4 位密码，昵称取前缀）；`AuthState`/会话持久化到 SQLite `meta`（`auth_state`），登录成功后触发每日 VIP 自动领取，个人资料弹层显示昵称/账号 ID/登录方式/会员与每日 VIP 状态，可退出登录；账号页提供直达扫码/短信/邮箱入口与「一键演示登录」。`MockAuth` 单测覆盖三种登录流与确定性身份；`tests/ui_snapshots.rs` 覆盖二维码、个人资料/退出、短信、邮箱、错误提示与登录态持久化。
@@ -127,8 +127,12 @@ sudo pacman -U ./kgm-0.1.0-14-x86_64.pkg.tar.zst
   - Mock 模式或设置 `KGM_SYNC_URL` 时保留原有 `src/sync.rs`：`SyncSnapshot` + 确定性合并（收藏并集、歌单 `updated_at` 新者胜出等）；默认与 `<data_dir>/sync/kgm_sync.json` 双向合并，`KGM_SYNC_URL`（可选 `KGM_SYNC_TOKEN`）走 HTTP `GET/PUT`（10 秒超时）。写入前校验远端 JSON，失败不改动本机也不覆盖远端。
 - **首页每日推荐（酷狗概念版在线接口）**：在线模式改为调用酷狗概念版 Lite 端点 `POST http://everydayrec.service.kugou.com/everyday_song_recommend`（`platform=android`、`clientver=11520`、Lite 签名；`song_list` 字段解析 title/歌手/封面/时长/mixsongid），不再使用本地自造推荐算法；登录会话会带上 `userid/token` 获得个性化结果。Mock 模式下由 MockProvider 提供离线确定性轮换（6 首可播歌曲）作为演示兜底。每日推荐结果按 `{date, provider, ids}` 缓存到 SQLite `meta.daily_recs`，启动时先用当日缓存再后台刷新；获取失败保留缓存并显示错误，Home 按 `r` 重试。最近播放最多显示 8 条。排行榜、分类浏览已从顶部页面 tab、侧边栏、数字快捷键中移除。
 - **音质热切换 / 预加载（P1 完善）**：设置页「音质」切换后立即在当前进度重新解析并加载当前歌曲（不新增最近播放记录，暂停状态保持暂停）；MockProvider 音源解析与音频缓存物化继续复用，新增下一首预加载。
-- **后台控制接口（P1）**：新增 `src/media_controls.rs`：`MediaControls` trait（`update_now_playing`、`poll_commands`、`backend_name`）、`MediaCommand`、默认 `NoopMediaControls`（终端下直接省略）与测试/参考适配器 `RecordingMediaControls`；桌面端可据此接入 MPRIS / Windows SMTC / macOS Now Playing，不影响 `Player` 核心。
-- **在线模式（真实酷狗，默认开启）**：账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 尽量生成最小二维码矩阵（37×37 或 41×41），用 Unicode 半块字符 + 白色静区在终端渲染（80×24 使用全宽白底紧凑面板并把状态显示在右侧静区之外，≥30 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。**酷狗云端同步**已接通：启动/登录自动拉取「我喜欢」和自建歌单，红心/歌单增删等操作异步回写云端，账号页「☁ 酷狗云端同步」可手动双向同步；在线歌曲元数据持久化到 SQLite `songs` 表。**封面**：`cover_protocol = "auto"` 自动检测终端：Kitty（`KITTY_WINDOW_ID` / `TERM` 含 kitty 等）使用 Kitty 像素图（已在真实 kitty 0.51 中截图验证大图与底部栏缩略图），其他终端使用 Unicode 半块真实图像（不依赖 `COLORTERM` 探测、不会退化成纯色块）。在线酷狗封面多为 JPEG，`cover::decode_cover` 会统一转成 PNG 再走 Kitty `f=100` 传输，修复了 Mock 封面正常而在线封面在 Kitty 下不显示的问题。设置页可显式切换 `auto / kitty / halfblock / tile / ascii / off`。**设置页**：按 `8` 打开，分类覆盖全部配置项，字符串项（会话文件 / 同步地址与令牌 / mpv 与 ffmpeg 路径 / mpv 参数）用弹层输入编辑；切换曲库模式、音频后端或 mpv/ffmpeg 路径会自动重启应用应用新配置。其余外部依赖（真实短信/邮箱登录、在线专辑/歌手/榜单、MPRIS D-Bus、真实账号下的 VIP 领取实测）仍未完成，见第 6 节。
+- **桌面托盘与 MPRIS 2（P1）**：
+  - `src/mpris.rs`：`zbus` 实现的 MPRIS 2 服务（`org.mpris.MediaPlayer2.kgm`），`MprisSnapshot` 由 `App::mpris_snapshot()` 每次事件循环发布；外部方法/属性写入转为 `Msg::Mpris` 回主事件循环执行；属性变化由后台线程发送 `PropertiesChanged`。设置页「桌面集成 → MPRIS 媒体控制」默认开启，切换后立即启动/停止服务（无需重启）。
+  - `src/tray.rs`：`ksni` 实现的 StatusNotifierItem / dbusmenu 托盘图标（自带 64/32px ARGB 图标），设置页「桌面集成 → 启用托盘图标」默认关闭；菜单动态显示「暂停/继续」、下一首、上一首、设置、退出；操作通过 `Msg::Tray` 回主事件循环。切换设置后立即创建/销毁托盘图标。
+  - 关闭主窗口（`Ctrl+Q` / `Ctrl+C` / 设置页关闭主窗口）在托盘启用时由 `App::request_close()` 转为隐藏窗口并保持播放；`src/window.rs` 通过 kitty remote control（`resize-os-window --action=hide/show`、`focus-window`）隐藏/恢复窗口，无 remote 的普通终端退化为后台模式（退出备用屏但进程继续运行，托盘可恢复界面）。左键托盘 = 打开首页；托盘「设置」= 打开设置页；托盘「退出」/ MPRIS `Quit` = 真正退出。`packaging/kgm-launch` 为桌面入口启动的 kitty 实例配置私有 socket。
+  - `src/media_controls.rs` 保留早期 `MediaControls` trait / `NoopMediaControls` / `RecordingMediaControls` 参考接口。
+- **在线模式（真实酷狗，默认开启）**：账号页第一项为真实酷狗 App 扫码登录：Web 签名请求 `/v2/qrcode` 取 `qrcode` 与 `qrcode_img`，本地以 ECC-L 尽量生成最小二维码矩阵（37×37 或 41×41），用 Unicode 半块字符 + 白色静区在终端渲染（80×24 使用全宽白底紧凑面板并把状态显示在右侧静区之外，≥30 行时使用带标题边框弹层）；登录弹层打开期间每 2 秒后台轮询 `/v2/get_userinfo_qrcode`（`0` 过期 / `1` 等待 / `2` 已扫码待确认 / `4` 成功），同时支持 `Enter` 立即检查、`R` 刷新、`Esc` 关闭；成功后写入 `KugouSession` 与 `kugou_session.json`（0600）并同步给 Provider 与每日 VIP。在线曲库 `KugouProvider` 已接通：`/v3/search/song` 搜索（`x-router: complexsearch.kugou.com`，Default 签名）、`/v5/url` 播放地址（V5 签名 + `key`，按 128/320/flac 音质）、`lyrics.kugou.com` 歌词（优先 KRC 逐字，失败回退 base64 LRC 与译文）、在线封面下载；`parse_lyrics` 自动识别 Provider 返回的 KRC 文本。**酷狗云端同步**已接通：启动/登录自动拉取「我喜欢」和自建歌单，红心/歌单增删等操作异步回写云端，账号页「☁ 酷狗云端同步」可手动双向同步；在线歌曲元数据持久化到 SQLite `songs` 表。**封面**：`cover_protocol = "auto"` 自动检测终端：Kitty（`KITTY_WINDOW_ID` / `TERM` 含 kitty 等）使用 Kitty 像素图（已在真实 kitty 0.51 中截图验证大图与底部栏缩略图），其他终端使用 Unicode 半块真实图像（不依赖 `COLORTERM` 探测、不会退化成纯色块）。在线酷狗封面多为 JPEG，`cover::decode_cover` 会统一转成 PNG 再走 Kitty `f=100` 传输，修复了 Mock 封面正常而在线封面在 Kitty 下不显示的问题。设置页可显式切换 `auto / kitty / halfblock / tile / ascii / off`。**设置页**：按 `8` 打开，分类覆盖全部配置项，字符串项（会话文件 / 同步地址与令牌 / mpv 与 ffmpeg 路径 / mpv 参数）用弹层输入编辑；切换曲库模式、音频后端或 mpv/ffmpeg 路径会自动重启应用应用新配置。其余外部依赖（真实短信/邮箱登录、在线专辑/歌手/榜单、真实账号下的 VIP 领取实测）仍未完成；MPRIS 与托盘图标已接入，见第 6 节。
 
 P2 中依赖远端服务的部分（真实托管云同步）需要外部接口与授权，当前以上述本地实现 + 接口预留交付。
 
@@ -269,7 +273,7 @@ kugou-tui/
 | `Esc` | 返回上一页；弹层内关闭；文本输入时先退出输入；焦点不在内容区时先收回内容区 |
 | `1…8` | 快速跳转：首页 / 搜索 / 最近 / 收藏 / 下载 / 队列 / 设置 / 账号 |
 | `?` | 快捷键与帮助弹层（内容覆盖导航模式、页签、鼠标悬停、主题、逐字歌词、可视化等） |
-| `Ctrl+C`（全局，含输入框 / 弹层）、`Ctrl+Q` | 保存进度与配置后退出 |
+| `Ctrl+C`（全局，含输入框 / 弹层）、`Ctrl+Q` | 保存进度与配置后退出；启用托盘图标时改为隐藏主窗口继续播放（托盘菜单「退出」或 MPRIS Quit 完全退出） |
 | `/` | 聚焦搜索框（输入框内捕获可打印字符、方向键/Home/End/Delete/Backspace、`Esc` 退出、`Ctrl+U` 清空）；输入 200ms 防抖自动搜索，`Enter` 提交并记入历史 |
 | 侧边栏 `p` / `e` / `x`；歌单详情 `E` / `X` / `P` / `Delete` | 本地歌单置顶 / 编辑（重命名·简介·标签·封面表情）/ 删除（确认框）；详情页移出选中歌曲；精选 Mock 歌单只读并提示 |
 | 歌单 / 我喜欢的音乐多选编辑 | `Ctrl+点击` / `Ctrl+Enter` / `Ctrl+↑↓` / `Ctrl+J/K` 进入选择模式并勾选；进入后直接鼠标点击行任意位置（含 `[ ]` / `[x]` 勾选框）或按 `Enter` 勾选/取消，无需一直按住 Ctrl；`Ctrl+A` 全选；`X` / `Delete` 移除选中歌曲（确认框）；`D` 下载选中歌曲；`M` 将选中歌曲加入歌单（可批量新建歌单）；`Esc` 退出选择模式；选择时底部提示栏与列表顶部显示按键提示 |
@@ -539,6 +543,7 @@ pub trait AudioBackend: Send {
 | 曲库与在线账号 | 曲库/账号模式（Mock / 酷狗在线，切换自动重启） |
 | 云同步 | 立即同步（在线模式同步酷狗云端「我喜欢」+ 歌单；Mock 同步本地目录；自定义 URL 走 HTTP 快照） |
 | 每日 VIP | 自动领取、立即领取、账号与 VIP 详情 |
+| **桌面集成** | 启用托盘图标（默认关；关闭主窗口继续播放，左键打开首页，右键菜单 继续/暂停、下一首、上一首、设置、退出）、MPRIS 媒体控制（默认开；`org.mpris.MediaPlayer2.kgm`，切换立即生效） |
 | **调试（Debug）** | 独立技术分区：音频后端（自动/mpv/Mock）、mpv 路径 / --ao / 额外参数、ffmpeg 路径、酷狗会话文件路径、自定义同步 URL / Bearer 令牌、配置与数据路径（字符串项均为弹层输入） |
 | 帮助与退出 | 快捷键与帮助、保存并退出 |
 
@@ -569,6 +574,13 @@ backend = "auto"            # auto | mpv | mock
 # [provider]
 kind = "kugou"              # kugou（默认在线）| mock（离线演示）
 ```
+桌面集成关键项（也可在设置页修改）：
+
+```toml
+tray_enabled = false   # 托盘图标默认关闭；开启后关闭主窗口继续播放
+mpris_enabled = true   # MPRIS 2 默认开启（org.mpris.MediaPlayer2.kgm）
+```
+
 配置迁移：v0（无 `version`）→ v1 补 `version` 并把 `[provider].type` 改名为 `kind`；v1 → v2 补齐 `ui.nav_mode = "hjkl"`、`ui.mouse_hover = true`；v2 → v3 将默认曲库切换为在线模式（旧 v2 配置里的旧默认 `mock` 自动迁移为 `kugou`，在 v3 配置里显式选择 `mock` 会被保留）。测试覆盖 v0/v1/v2 迁移、v3 往返与未来版本拒绝。
 
 环境变量（可选备用；均可在设置页配置）：`KGM_FORCE_KITTY=1`（强制 Kitty 封面，用于测试/tmux 透传）、`KGM_MPV_AO`、`KGM_MPV_BIN`、`KGM_MPV_EXTRA_ARGS`、`KGM_FFMPEG_BIN`、`KGM_SYNC_URL` / `KGM_SYNC_TOKEN`（自定义 HTTP 同步端点与 Bearer 令牌）、`KUGOU_SESSION_FILE`、`KUGOU_USERID`、`KUGOU_TOKEN`、`KUGOU_DFID`、`KUGOU_GATEWAY`。设置页填写的值优先于环境变量。
@@ -585,7 +597,7 @@ kind = "kugou"              # kugou（默认在线）| mock（离线演示）
 - **音频缓存 / 预加载**：Mock 已物化并复用；真实 Provider 可在 `resolve_stream` 前查缓存索引。
 - **音频可视化**：已落地 FFmpeg PCM tap + `rustfft` FFT + 音频线程限帧（M2）。后续可优化音画同步（用 mpv 的 `time-pos` 校准，当前 tap 独立实时解码，可能有百毫秒级漂移）、为真实远程流直接分析解码器 PCM、增加峰值保持/镜像等样式。
 - **逐字歌词**：已实现逐字高亮与 KRC 解码/解析（M2）。后续在真实 Kugou Provider 接入时把 KRC 的 `[language:...]` 翻译/音译变体合并进 `LyricDoc`（当前 KRC 解析保留行级翻译接口，LRC 译文已完整支持）。
-- **MPRIS / 媒体键**：建议新增 `MediaControls` trait（Play/Pause/Next/Prev 输入 + 元数据 / 播放状态输出），通过单独线程接入 `mpris-server`，不影响 `Player`。
+- **MPRIS / 媒体键**：已通过 `src/mpris.rs`（`zbus`）实现 `org.mpris.MediaPlayer2.kgm`，支持 `playerctl` 与桌面媒体键；托盘图标通过 `src/tray.rs`（`ksni`）实现。
 - **主题系统**：已实现整体界面 Material Design 3 动态取色（CIELAB 色调板 + WCAG 对比度校验）与按封面缓存/上次主题恢复；内置 `midnight`、`cover`、`terminal16`（ANSI 16 色）、`terminal256`（xterm 256 色）四种主题模式。
 - **同步 / 社交（P2）**：`SyncProvider` 接口与云端冲突合并策略待设计；当前数据全在本地 SQLite。
 

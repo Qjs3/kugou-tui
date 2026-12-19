@@ -672,6 +672,20 @@ impl App {
             "→".to_string(),
         ));
 
+        rows.push(PageRow::header("桌面集成"));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("tray_enabled".into()),
+            "启用托盘图标",
+            "关闭主窗口后继续后台播放；左键托盘图标打开主页面，右键菜单：继续/暂停、下一首、上一首、设置、退出",
+            if self.cfg.tray_enabled { "开" } else { "关" }.to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("mpris_enabled".into()),
+            "MPRIS 媒体控制",
+            "通过 D-Bus MPRIS 暴露播放状态与媒体键控制（org.mpris.MediaPlayer2.kgm）；桌面环境 / playerctl 可控制播放",
+            if self.cfg.mpris_enabled { "开" } else { "关" }.to_string(),
+        ));
+
         rows.push(PageRow::header("下载与存储"));
         let download_effective = self.cfg.effective_download_dir();
         rows.push(PageRow::selectable(
@@ -768,9 +782,13 @@ impl App {
         ));
         rows.push(PageRow::selectable(
             RowKind::Setting("quit".into()),
-            "保存并退出",
-            "保存播放进度、队列与配置",
-            "Ctrl+C".to_string(),
+            if self.cfg.tray_enabled { "关闭主窗口（托盘后台播放）" } else { "保存并退出" },
+            if self.cfg.tray_enabled {
+                "保存播放进度、队列与配置并隐藏主窗口，播放继续；从托盘菜单「退出」可完全退出"
+            } else {
+                "保存播放进度、队列与配置"
+            },
+            if self.cfg.tray_enabled { "隐藏".to_string() } else { "Ctrl+C".to_string() },
         ));
         rows
     }
@@ -1306,6 +1324,22 @@ impl App {
                     false,
                 );
             }
+            "tray_enabled" => {
+                self.cfg.tray_enabled = !self.cfg.tray_enabled;
+                self.save_config();
+                self.toast(
+                    format!("托盘图标：{}", if self.cfg.tray_enabled { "开（关闭主窗口继续播放）" } else { "关" }),
+                    false,
+                );
+            }
+            "mpris_enabled" => {
+                self.cfg.mpris_enabled = !self.cfg.mpris_enabled;
+                self.save_config();
+                self.toast(
+                    format!("MPRIS 媒体控制：{}", if self.cfg.mpris_enabled { "开" } else { "关" }),
+                    false,
+                );
+            }
             "download_embed_lyrics" => {
                 self.cfg.download_embed_lyrics = !self.cfg.download_embed_lyrics;
                 self.save_config();
@@ -1345,9 +1379,7 @@ impl App {
                 self.toast(format!("数据目录：{} · 配置：{}", self.paths.data_dir.display(), self.paths.config_file.display()), false);
             }
             "quit" => {
-                self.persist_player();
-                self.save_config();
-                self.quit = true;
+                self.request_close();
             }
             _ => {}
         }

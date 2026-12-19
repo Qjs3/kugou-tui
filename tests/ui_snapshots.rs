@@ -3395,3 +3395,155 @@ fn download_embed_lyrics_and_cover_settings_control_audio_tags() {
         assert!(tag.get_string(ItemKey::Lyrics).is_none() && tag.get_string(ItemKey::UnsyncLyrics).is_none(), "lyrics must not be embedded when disabled");
     }
 }
+
+#[test]
+fn desktop_integration_settings_tray_actions_and_mpris_commands() {
+    let mut h = Harness::new(true);
+    // Defaults: tray off, MPRIS on; both rows live under the desktop section.
+    assert!(!h.app.cfg.tray_enabled);
+    assert!(h.app.cfg.mpris_enabled);
+    let rows = h.app.settings_rows();
+    let ids: Vec<String> = rows
+        .iter()
+        .filter_map(|r| match &r.kind {
+            RowKind::Setting(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(ids.contains(&"tray_enabled".to_string()));
+    assert!(ids.contains(&"mpris_enabled".to_string()));
+    let tray_row = rows
+        .iter()
+        .find(|r| matches!(&r.kind, RowKind::Setting(id) if id == "tray_enabled"))
+        .unwrap();
+    assert_eq!(tray_row.right, "关");
+    assert!(tray_row.subtitle.contains("继续/暂停") && tray_row.subtitle.contains("下一首") && tray_row.subtitle.contains("上一首"));
+    assert!(tray_row.subtitle.contains("设置") && tray_row.subtitle.contains("退出"));
+
+    // Toggling in Settings persists immediately to config.toml.
+    h.app.activate_setting("tray_enabled");
+    assert!(h.app.cfg.tray_enabled);
+    h.app.activate_setting("mpris_enabled");
+    assert!(!h.app.cfg.mpris_enabled);
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains("tray_enabled = true"), "{saved}");
+    assert!(saved.contains("mpris_enabled = false"), "{saved}");
+    h.app.activate_setting("mpris_enabled");
+    assert!(h.app.cfg.mpris_enabled);
+
+    // Closing the main window with tray enabled requests hiding, not quitting.
+    h.app.request_close();
+    assert!(h.app.hide_requested);
+    assert!(!h.app.quit);
+    h.app.hide_requested = false;
+    // Settings "quit" row follows the same behavior.
+    h.app.navigate(Route::Settings);
+    h.app.activate_setting("quit");
+    assert!(h.app.hide_requested);
+    assert!(!h.app.quit);
+    h.app.hide_requested = false;
+
+    // Tray left click opens the main page (home) and clears overlays.
+    h.app.navigate(Route::Settings);
+    h.app.overlay = Some(Overlay::Help { scroll: 0 });
+    h.app.update(Msg::Tray(TrayAction::OpenMain));
+    assert_eq!(h.app.route, Route::Home);
+    assert!(h.app.show_ui_requested);
+    assert!(h.app.overlay.is_none());
+    h.app.show_ui_requested = false;
+    // Tray Settings opens the Settings page and asks the runtime to show the window.
+    h.app.update(Msg::Tray(TrayAction::Settings));
+    assert_eq!(h.app.route, Route::Settings);
+    assert!(h.app.show_ui_requested);
+    h.app.show_ui_requested = false;
+
+    // Playback snapshot for MPRIS/tray.
+    h.app.play_songs(vec!["s01".into(), "s02".into()], 0, 0);
+    h.pump(450);
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    let snap = h.app.mpris_snapshot();
+    assert!(snap.has_track);
+    assert_eq!(snap.title, "夜航船");
+    assert_eq!(snap.artists, vec!["林深".to_string()]);
+    assert_eq!(snap.album, "夜航船");
+    assert_eq!(snap.duration_ms, 36_000);
+    assert_eq!(snap.playback_status, "Playing");
+    assert!(snap.playing);
+    assert_eq!(snap.loop_status, "Playlist");
+    assert!(!snap.shuffle);
+    assert!(snap.can_go_next && snap.can_go_previous);
+    assert!((snap.volume - 0.7).abs() < 1e-9);
+    assert!(snap.rate >= 0.99 && snap.rate <= 1.01);
+
+    // Tray: pause/resume, next, previous.
+    h.app.update(Msg::Tray(TrayAction::TogglePlay));
+    assert_eq!(h.app.player.state, PlayerState::Paused);
+    let paused = h.app.mpris_snapshot();
+    assert_eq!(paused.playback_status, "Paused");
+    assert!(!paused.playing);
+    h.app.update(Msg::Tray(TrayAction::TogglePlay));
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    h.app.update(Msg::Tray(TrayAction::Next));
+    h.pump(250);
+    assert_eq!(h.app.player.current_song_id(), Some("s02"));
+    h.app.update(Msg::Tray(TrayAction::Prev));
+    h.pump(250);
+    assert_eq!(h.app.player.current_song_id(), Some("s01"));
+
+    // MPRIS commands.
+    h.app.update(Msg::Mpris(MprisCommand::Pause));
+    assert_eq!(h.app.player.state, PlayerState::Paused);
+    h.app.update(Msg::Mpris(MprisCommand::Play));
+    assert_eq!(h.app.player.state, PlayerState::Playing);
+    h.app.update(Msg::Mpris(MprisCommand::SetVolume(0.35)));
+    assert_eq!(h.app.player.volume, 35);
+    assert_eq!(h.app.cfg.playback.volume, 35);
+    h.app.update(Msg::Mpris(MprisCommand::SetLoopStatus("Track".into())));
+    assert_eq!(h.app.player.mode, PlayMode::RepeatOne);
+    assert_eq!(h.app.mpris_snapshot().loop_status, "Track");
+    h.app.update(Msg::Mpris(MprisCommand::SetShuffle(true)));
+    assert_eq!(h.app.player.mode, PlayMode::Shuffle);
+    assert!(h.app.mpris_snapshot().shuffle);
+    h.app.update(Msg::Mpris(MprisCommand::SetLoopStatus("None".into())));
+    assert_eq!(h.app.player.mode, PlayMode::Sequential);
+    assert!(!h.app.mpris_snapshot().shuffle);
+    h.app.update(Msg::Mpris(MprisCommand::SetRate(1.25)));
+    assert!((h.app.player.speed - 1.25).abs() < 1e-6);
+    assert_eq!(h.app.cfg.playback.speed, 1.25);
+    let track = h.app.mpris_track_id();
+    assert!(track.starts_with("/org/kgm/track/"));
+    h.app.update(Msg::Mpris(MprisCommand::SetPosition(track, 15_000_000)));
+    assert_eq!(h.app.player.position_ms, 15_000);
+    h.app.update(Msg::Mpris(MprisCommand::SetPosition("/org/mpris/MediaPlayer2/TrackList/NoTrack".into(), 1_000_000)));
+    assert_eq!(h.app.player.position_ms, 15_000, "wrong track id must be ignored");
+    h.app.update(Msg::Mpris(MprisCommand::Seek(-2_000_000)));
+    assert_eq!(h.app.player.position_ms, 13_000);
+    h.app.update(Msg::Mpris(MprisCommand::Stop));
+    assert_eq!(h.app.player.state, PlayerState::Idle);
+    assert_eq!(h.app.mpris_snapshot().playback_status, "Stopped");
+    h.app.update(Msg::Mpris(MprisCommand::Play));
+    assert!(matches!(h.app.player.state, PlayerState::Loading { .. }));
+
+    // MPRIS Raise only shows the window and preserves the current page.
+    h.app.navigate(Route::Settings);
+    h.app.show_ui_requested = false;
+    h.app.update(Msg::Mpris(MprisCommand::Raise));
+    assert!(h.app.show_ui_requested);
+    assert_eq!(h.app.route, Route::Settings);
+
+    // Explicit Quit from tray/Mpris exits even when tray mode is enabled.
+    h.app.quit = false;
+    h.app.update(Msg::Tray(TrayAction::Quit));
+    assert!(h.app.quit);
+    h.app.quit = false;
+    h.app.update(Msg::Mpris(MprisCommand::Quit));
+    assert!(h.app.quit);
+
+    // With tray disabled, closing quits normally.
+    h.app.quit = false;
+    h.app.hide_requested = false;
+    h.app.cfg.tray_enabled = false;
+    h.app.request_close();
+    assert!(h.app.quit);
+    assert!(!h.app.hide_requested);
+}

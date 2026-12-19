@@ -11,6 +11,14 @@ download_dir = ""
 download_embed_lyrics = true
 # 内嵌封面：专辑封面 → Front Cover APIC / PICTURE
 download_embed_cover = true
+# 桌面托盘图标（默认关闭）：开启后关闭主窗口会隐藏窗口并继续后台播放；
+# 左键托盘图标打开主页面（首页），右键菜单：继续/暂停、下一首、上一首、设置、退出。
+# 桌面入口启动的 kitty 会开启私有 remote-control socket 以支持隐藏/恢复窗口；
+# 普通终端下若无法隐藏窗口则退化为后台模式（托盘图标仍可恢复界面）。
+tray_enabled = false
+# MPRIS 2 D-Bus 媒体控制（默认开启）：org.mpris.MediaPlayer2.kgm
+# 支持 playerctl / 桌面媒体键读取元数据与控制 播放/暂停/上一首/下一首/停止/进度/音量/循环/随机/倍速
+mpris_enabled = true
 
 [ui]
 # 侧边栏折叠：宽屏（>=110 列）在 24 列完整导航 / 4 列图标轨间切换；

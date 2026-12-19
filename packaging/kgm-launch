@@ -1,0 +1,17 @@
+#!/bin/sh
+# Launch kgm in a borderless kitty window with a private remote-control socket
+# so the tray "close main window" action can hide and re-show this window.
+exec kitty \
+  --listen-on="unix:@kgm-$$" \
+  -o allow_remote_control=socket \
+  --class kgm --title kgm \
+  -o window_padding_width=0 \
+  -o single_window_padding_width=0 \
+  -o window_margin_width=0 \
+  -o single_window_margin_width=0 \
+  -o window_border_width=0 \
+  -o draw_window_borders_for_single_window=no \
+  -o hide_window_decorations=yes \
+  -o tab_bar_style=hidden \
+  -o confirm_os_window_close=0 \
+  -e /usr/bin/kgm "$@"

@@ -20,9 +20,7 @@ impl App {
 
         // Global quit: Ctrl+C always works, even inside inputs/overlays.
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
-            self.persist_player();
-            self.save_config();
-            self.quit = true;
+            self.request_close();
             return;
         }
 
@@ -688,9 +686,7 @@ impl App {
             return;
         }
         if ctrl && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q')) {
-            self.persist_player();
-            self.save_config();
-            self.quit = true;
+            self.request_close();
             return;
         }
 

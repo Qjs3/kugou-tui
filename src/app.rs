@@ -19,6 +19,7 @@ use crate::cover::{decode_cover, effective_protocol, env_claims_kitty, env_claim
 use crate::domain::*;
 use crate::download::{part_path, run_download_with_finalize, DownloadEvent};
 use crate::library::Library;
+use crate::mpris::{MprisSnapshot, MPRIS_NO_TRACK};
 use crate::lyrics::{parse_lyrics, LyricDoc};
 use crate::player::{Player, PlayerEffect};
 use crate::providers::kugou::cloud::{self, CloudListRef, CloudOpOutcome, CloudSyncOutcome, CloudSyncState};
@@ -57,6 +58,36 @@ pub enum Msg {
     CloudSyncDone(Result<CloudSyncOutcome, String>),
     CloudOpDone(CloudOpOutcome),
     DailyRecsDone { date: String, request_id: u64, result: Result<Vec<Song>, String> },
+    Tray(TrayAction),
+    Mpris(MprisCommand),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    TogglePlay,
+    Next,
+    Prev,
+    Settings,
+    Quit,
+    OpenMain,
+}
+
+#[derive(Debug, Clone)]
+pub enum MprisCommand {
+    Next,
+    Previous,
+    Pause,
+    PlayPause,
+    Play,
+    Stop,
+    Seek(i64),
+    SetPosition(String, i64),
+    SetVolume(f64),
+    SetRate(f64),
+    SetLoopStatus(String),
+    SetShuffle(bool),
+    Raise,
+    Quit,
 }
 
 // ---------------------------------------------------------------------------
@@ -704,6 +735,11 @@ pub struct App {
     // lifecycle
     pub quit: bool,
     pub restart_requested: bool,
+    /// Set by close actions while the tray icon is enabled; the runtime hides
+    /// the main window and keeps playback alive.
+    pub hide_requested: bool,
+    /// Set by tray/MPRIS Raise/OpenMain; the runtime opens/focuses the main UI.
+    pub show_ui_requested: bool,
     pub dirty: bool,
     pub tick_count: u64,
     pub last_persist: Instant,
@@ -946,6 +982,8 @@ impl App {
             last_vip_check: Instant::now(),
             quit: false,
             restart_requested: false,
+            hide_requested: false,
+            show_ui_requested: false,
             dirty: true,
             tick_count: 0,
             last_persist: Instant::now(),
@@ -1421,6 +1459,8 @@ impl App {
             Msg::CloudSyncDone(res) => self.on_cloud_sync_done(res),
             Msg::CloudOpDone(out) => self.on_cloud_op_done(out),
             Msg::DailyRecsDone { date, request_id, result } => self.on_daily_recs_done(date, request_id, result),
+            Msg::Tray(action) => self.on_tray_action(action),
+            Msg::Mpris(cmd) => self.on_mpris_command(cmd),
         }
         if !is_spectrum {
             self.refresh_sidebar_preview();
@@ -2941,6 +2981,236 @@ impl App {
         }
     }
 
+    /// Close the main window. With the tray icon enabled this hides the window
+    /// and keeps playback running; otherwise it quits normally. Explicit Quit
+    /// actions (tray menu / MPRIS Quit) still set `quit` directly.
+    pub fn request_close(&mut self) {
+        self.persist_player();
+        self.save_config();
+        if self.cfg.tray_enabled {
+            self.hide_requested = true;
+        } else {
+            self.quit = true;
+        }
+    }
+
+    /// Build the MPRIS/tray snapshot from the current player + catalogue.
+    pub fn mpris_snapshot(&self) -> MprisSnapshot {
+        let current_id = self.player.current_song_id();
+        let song = current_id.and_then(|id| self.songs.get(id));
+        let has_track = current_id.is_some();
+        let playback_status = match &self.player.state {
+            PlayerState::Playing => "Playing",
+            PlayerState::Paused => "Paused",
+            PlayerState::Loading { .. } | PlayerState::Buffering => {
+                if self.player.is_playing_intent() {
+                    "Playing"
+                } else {
+                    "Paused"
+                }
+            }
+            PlayerState::Idle | PlayerState::Error { .. } => "Stopped",
+        };
+        let loop_status = match self.player.mode {
+            PlayMode::RepeatOne => "Track",
+            PlayMode::RepeatAll | PlayMode::Shuffle => "Playlist",
+            PlayMode::Sequential => "None",
+        };
+        let title = song.map(|s| s.title.clone()).unwrap_or_default();
+        let artists = song
+            .map(|s| {
+                let mut names: Vec<String> = s
+                    .artist_ids
+                    .iter()
+                    .filter_map(|id| self.artists.get(id).map(|a| a.name.clone()))
+                    .collect();
+                if names.is_empty() && !s.display_artists.is_empty() {
+                    names = s.display_artists.clone();
+                }
+                names
+            })
+            .unwrap_or_default();
+        let album = song.map(|s| self.album_name(s)).unwrap_or_default();
+        let art_url = song
+            .and_then(|s| s.cover.as_deref())
+            .filter(|reference| !reference.is_empty())
+            .and_then(|reference| {
+                let path = crate::cover::cover_cache_path(&self.paths.covers_dir(), reference);
+                if path.is_file() {
+                    Some(path_to_file_uri(&path))
+                } else {
+                    None
+                }
+            });
+        let duration_ms = if self.player.duration_ms > 0 {
+            self.player.duration_ms
+        } else {
+            song.map(|s| s.duration_ms).unwrap_or(0)
+        };
+        let position_ms = if duration_ms > 0 {
+            self.player.position_ms.min(duration_ms)
+        } else {
+            self.player.position_ms
+        };
+        let has_queue = !self.player.queue.is_empty();
+        MprisSnapshot {
+            track_id: self.mpris_track_id(),
+            has_track,
+            title,
+            artists,
+            album,
+            art_url,
+            duration_ms,
+            position_ms,
+            volume: self.player.volume as f64 / 100.0,
+            playback_status: playback_status.into(),
+            loop_status: loop_status.into(),
+            shuffle: self.player.mode == PlayMode::Shuffle,
+            rate: self.player.speed as f64,
+            can_go_next: has_queue,
+            can_go_previous: has_queue,
+            can_seek: has_track,
+            playing: self.player.is_playing_intent(),
+        }
+    }
+
+    fn on_tray_action(&mut self, action: TrayAction) {
+        match action {
+            TrayAction::TogglePlay => {
+                let effects = self.player.toggle();
+                self.apply_effects(effects);
+            }
+            TrayAction::Next => {
+                let effects = self.player.next(true);
+                self.apply_effects(effects);
+            }
+            TrayAction::Prev => {
+                let effects = self.player.prev();
+                self.apply_effects(effects);
+            }
+            TrayAction::Settings => {
+                self.overlay = None;
+                self.search.editing = false;
+                self.navigate(Route::Settings);
+                self.focus = FocusPane::Content;
+                self.show_ui_requested = true;
+            }
+            TrayAction::OpenMain => {
+                self.overlay = None;
+                self.search.editing = false;
+                self.navigate(Route::Home);
+                self.focus = FocusPane::Content;
+                self.show_ui_requested = true;
+            }
+            TrayAction::Quit => {
+                self.persist_player();
+                self.save_config();
+                self.quit = true;
+            }
+        }
+    }
+
+    fn on_mpris_command(&mut self, cmd: MprisCommand) {
+        match cmd {
+            MprisCommand::Next => {
+                let effects = self.player.next(true);
+                self.apply_effects(effects);
+            }
+            MprisCommand::Previous => {
+                let effects = self.player.prev();
+                self.apply_effects(effects);
+            }
+            MprisCommand::Pause => {
+                let effects = self.player.pause();
+                self.apply_effects(effects);
+            }
+            MprisCommand::PlayPause => {
+                let effects = self.player.toggle();
+                self.apply_effects(effects);
+            }
+            MprisCommand::Play => {
+                let effects = self.player.play();
+                self.apply_effects(effects);
+            }
+            MprisCommand::Stop => {
+                let effects = self.player.stop();
+                self.apply_effects(effects);
+            }
+            MprisCommand::Seek(offset_us) => {
+                let effects = self.player.seek_relative(offset_us / 1000);
+                self.apply_effects(effects);
+            }
+            MprisCommand::SetPosition(track_id, pos_us) => {
+                let current_track = self.mpris_track_id();
+                if track_id == current_track {
+                    let effects = self.player.seek((pos_us.max(0) as u64) / 1000);
+                    self.apply_effects(effects);
+                }
+            }
+            MprisCommand::SetVolume(volume) => {
+                let target = (volume.clamp(0.0, 1.0) * 100.0).round() as i32;
+                let effects = self.player.set_volume(target);
+                self.apply_effects(effects);
+                if target > 0 && self.player.muted {
+                    let unmute = self.player.toggle_mute();
+                    self.apply_effects(unmute);
+                }
+                self.cfg.playback.volume = self.player.volume;
+                self.save_config();
+            }
+            MprisCommand::SetRate(rate) => {
+                let effects = self.player.set_speed(rate as f32);
+                self.apply_effects(effects);
+                self.cfg.playback.speed = self.player.speed;
+                self.save_config();
+            }
+            MprisCommand::SetLoopStatus(status) => {
+                let mode = match status.as_str() {
+                    "Track" => PlayMode::RepeatOne,
+                    "Playlist" => PlayMode::RepeatAll,
+                    _ => PlayMode::Sequential,
+                };
+                let effects = self.player.set_mode(mode);
+                self.apply_effects(effects);
+                self.cfg.playback.mode = self.player.mode;
+                self.save_config();
+            }
+            MprisCommand::SetShuffle(on) => {
+                let mode = if on {
+                    PlayMode::Shuffle
+                } else if self.player.mode == PlayMode::Shuffle {
+                    PlayMode::RepeatAll
+                } else {
+                    self.player.mode
+                };
+                if mode != self.player.mode {
+                    let effects = self.player.set_mode(mode);
+                    self.apply_effects(effects);
+                    self.cfg.playback.mode = self.player.mode;
+                    self.save_config();
+                }
+            }
+            MprisCommand::Raise => self.show_ui_requested = true,
+            MprisCommand::Quit => {
+                self.persist_player();
+                self.save_config();
+                self.quit = true;
+            }
+        }
+    }
+
+    /// Stable MPRIS track id path for `mpris:trackid`.
+    pub fn mpris_track_id(&self) -> String {
+        let Some(id) = self.player.current_song_id() else {
+            return MPRIS_NO_TRACK.into();
+        };
+        let mut safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+        if safe.is_empty() {
+            safe = "unknown".into();
+        }
+        format!("/org/kgm/track/{safe}")
+    }
+
     /// Resolve custom HTTP sync endpoint/token from TUI config first, falling
     /// back to the historical KGM_SYNC_URL / KGM_SYNC_TOKEN environment vars.
     pub fn configured_sync_url(&self) -> String {
@@ -3983,6 +4253,28 @@ impl App {
 // ---------------------------------------------------------------------------
 // Free helpers
 // ---------------------------------------------------------------------------
+
+fn path_to_file_uri(path: &Path) -> String {
+    use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+    const SET: &AsciiSet = &CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'#')
+        .add(b'%')
+        .add(b'?')
+        .add(b'[')
+        .add(b']')
+        .add(b'\\')
+        .add(b'^')
+        .add(b'`')
+        .add(b'{')
+        .add(b'|')
+        .add(b'}')
+        .add(b'<')
+        .add(b'>');
+    let raw = path.to_string_lossy();
+    format!("file://{}", utf8_percent_encode(&raw, SET))
+}
 
 pub fn fmt_ms(ms: u64) -> String {
     let secs = ms / 1000;
