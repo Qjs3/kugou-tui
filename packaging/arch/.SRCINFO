@@ -1,7 +1,7 @@
 pkgbase = kgm
 	pkgdesc = Kugou Music concept TUI client (online QR login, cloud sync, offline mock library)
 	pkgver = 0.1.0
-	pkgrel = 13
+	pkgrel = 14
 	arch = x86_64
 	arch = aarch64
 	license = MIT
@@ -12,6 +12,7 @@ pkgbase = kgm
 	depends = gcc-libs
 	optdepends = mpv: audio playback backend (otherwise silent mock backend)
 	optdepends = ffmpeg: real-time spectrum visualizer for the mpv backend
+	optdepends = kitty: launch kgm in a borderless kitty window from the desktop entry
 	provides = kugou-tui
 	options = !lto
 

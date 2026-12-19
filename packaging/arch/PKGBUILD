@@ -3,7 +3,7 @@
 # Builds the current repository checkout in ../../ and packages target/release/kgm.
 pkgname=kgm
 pkgver=0.1.0
-pkgrel=13
+pkgrel=14
 pkgdesc="Kugou Music concept TUI client (online QR login, cloud sync, offline mock library)"
 arch=('x86_64' 'aarch64')
 url=""
@@ -13,6 +13,7 @@ makedepends=('cargo' 'rust' 'gcc')
 optdepends=(
   'mpv: audio playback backend (otherwise silent mock backend)'
   'ffmpeg: real-time spectrum visualizer for the mpv backend'
+  'kitty: launch kgm in a borderless kitty window from the desktop entry'
 )
 provides=('kugou-tui')
 conflicts=()
@@ -40,6 +41,7 @@ package() {
   local repo_root
   repo_root="$(cd "$startdir/../.." && pwd)"
   install -Dm755 "$repo_root/target/release/kgm" "$pkgdir/usr/bin/kgm"
+  install -Dm644 "$repo_root/packaging/kgm.desktop" "$pkgdir/usr/share/applications/kgm.desktop"
   install -Dm644 "$repo_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$repo_root/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 "$repo_root/config.example.toml" "$pkgdir/usr/share/doc/$pkgname/config.example.toml"

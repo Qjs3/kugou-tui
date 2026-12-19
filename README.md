@@ -56,13 +56,14 @@ DUMP_SCREEN=home DUMP_NAV=arrows cargo run --example dump_screens -- 80 24      
 cd /home/evan/Project/kugou-tui/packaging/arch
 makepkg -f          # 生成 kgm-<版本>-<pkgrel>-x86_64.pkg.tar.zst
 # 可选：直接安装到本机
-sudo pacman -U ./kgm-0.1.0-13-x86_64.pkg.tar.zst
+sudo pacman -U ./kgm-0.1.0-14-x86_64.pkg.tar.zst
 # 或者构建 + 安装依赖 + 安装：makepkg -sfi
 # 跳过测试快速打包：makepkg -f --nocheck
 ```
 
-- 安装内容：`/usr/bin/kgm`、MIT 许可证、README、示例配置与会话样例（`/usr/share/doc/kgm/`）
-- 依赖：`glibc`、`gcc-libs`；构建依赖：`cargo`、`rust`、`gcc`；可选依赖：`mpv`（播放）、`ffmpeg`（mpv 频谱）
+- 安装内容：`/usr/bin/kgm`、桌面入口 `/usr/share/applications/kgm.desktop`、MIT 许可证、README、示例配置与会话样例（`/usr/share/doc/kgm/`）
+- 桌面入口使用 `kitty --class kgm` 并覆盖 `window_padding_width=0` / `single_window_padding_width=0` / `window_margin_width=0` / `window_border_width=0` / `draw_window_borders_for_single_window=no` / `hide_window_decorations=yes` / `tab_bar_style=hidden`，在无四周背景边框的 Kitty 窗口中启动 kgm（保留用户字体与配色）
+- 依赖：`glibc`、`gcc-libs`；构建依赖：`cargo`、`rust`、`gcc`；可选依赖：`mpv`（播放）、`ffmpeg`（mpv 频谱）、`kitty`（无边框桌面启动）
 - 发布新版本时同步修改 `Cargo.toml` 与 `packaging/arch/PKGBUILD` 的 `pkgver`（以及需要时的 `pkgrel`），然后重新 `makepkg -f`
 - `.SRCINFO` 已生成：`makepkg --printsrcinfo > .SRCINFO`
 
