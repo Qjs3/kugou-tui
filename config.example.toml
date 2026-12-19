@@ -1,8 +1,16 @@
 # kgm 配置示例（复制到 $XDG_CONFIG_HOME/kugou-tui/config.toml 或 --config 指定）
-# 提示：所有配置都可以直接在 TUI 的「设置」页（按 8）分类修改，改完自动保存；
+# 提示：所有配置都可以直接在 TUI 的「设置」页（按 7）分类修改，改完自动保存；
 #       无需启动参数或手动编辑本文件。本文件仅作为参考/备份。
 # 缺失字段会自动使用默认值；version 用于配置迁移（当前为 3）。
 version = 3
+# 离线下载目录：留空使用默认「用户音乐文件夹/kugou-tui」（如 ~/音乐/kugou-tui、~/Music/kugou-tui）
+# 支持 ~ 展开；也可在 TUI「设置 → 下载与存储 → 下载目录」中修改，保存后新下载立即生效
+download_dir = ""
+# 下载后写入音频元数据（默认开启；仅对之后的下载生效，写入失败不影响音频下载）
+# 内嵌歌词：LRC（含译文）→ MP3 USLT / FLAC·OGG/MP4 标签
+download_embed_lyrics = true
+# 内嵌封面：专辑封面 → Front Cover APIC / PICTURE
+download_embed_cover = true
 
 [ui]
 # 侧边栏折叠：宽屏（>=110 列）在 24 列完整导航 / 4 列图标轨间切换；

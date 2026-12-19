@@ -132,6 +132,21 @@ fn config_defaults_roundtrip() {
     assert_eq!(parsed.lyrics.show_translation, true);
     assert_eq!(parsed.provider.kind, ProviderKind::Kugou);
     assert_eq!(parsed.ui.nowplaying_split, NowPlayingSplit::Auto);
+    // Download directory defaults to <music dir>/kugou-tui and can be customized.
+    assert_eq!(parsed.download_dir, "");
+    assert_eq!(parsed.effective_download_dir(), kugou_tui::config::default_download_dir());
+    assert!(parsed.download_embed_lyrics);
+    assert!(parsed.download_embed_cover);
+    let mut custom = Config::default();
+    custom.download_dir = "/tmp/kgm-custom-downloads".into();
+    assert_eq!(custom.effective_download_dir(), std::path::PathBuf::from("/tmp/kgm-custom-downloads"));
+    let parsed_custom = Config::from_toml_str(&custom.to_toml_string()).unwrap();
+    assert_eq!(parsed_custom.download_dir, "/tmp/kgm-custom-downloads");
+    if let Some(home) = dirs::home_dir() {
+        let mut tilde = Config::default();
+        tilde.download_dir = "~/kgm-dl".into();
+        assert_eq!(tilde.effective_download_dir(), home.join("kgm-dl"));
+    }
 }
 
 #[test]

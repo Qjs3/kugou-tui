@@ -1,6 +1,8 @@
 //! Row building and activation for every page (kept separate from input
 //! handling to keep `app.rs` manageable).
 
+use std::path::PathBuf;
+
 use chrono::TimeZone;
 
 use crate::app::*;
@@ -680,6 +682,37 @@ impl App {
             "→".to_string(),
         ));
 
+        rows.push(PageRow::header("下载与存储"));
+        let download_effective = self.cfg.effective_download_dir();
+        rows.push(PageRow::selectable(
+            RowKind::Setting("download_dir".into()),
+            "下载目录",
+            format!(
+                "离线歌曲保存位置；留空使用默认 {}/kugou-tui，支持 ~ 展开（保存后新下载立即生效）",
+                dirs::audio_dir()
+                    .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .display()
+            ),
+            if self.cfg.download_dir.trim().is_empty() {
+                format!("默认（{}）", download_effective.display())
+            } else {
+                download_effective.display().to_string()
+            },
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("download_embed_lyrics".into()),
+            "下载内嵌歌词",
+            "下载完成后把 LRC 歌词（含译文）写入音频标签（MP3 USLT / FLAC·OGG/MP4 标签）；仅对之后的下载生效，写入失败不影响音频下载",
+            if self.cfg.download_embed_lyrics { "开" } else { "关" }.to_string(),
+        ));
+        rows.push(PageRow::selectable(
+            RowKind::Setting("download_embed_cover".into()),
+            "下载内嵌封面",
+            "下载完成后把专辑封面写入音频标签（Front Cover APIC / PICTURE）；仅对之后的下载生效，写入失败不影响音频下载",
+            if self.cfg.download_embed_cover { "开" } else { "关" }.to_string(),
+        ));
+
         rows.push(PageRow::header("调试（Debug）"));
         rows.push(PageRow::selectable(
             RowKind::Setting("audio_backend".into()),
@@ -1279,6 +1312,37 @@ impl App {
                     "audio_ffmpeg_bin",
                     "ffmpeg 可执行文件路径",
                     "mpv 频谱分析使用的 ffmpeg；留空使用 KGM_FFMPEG_BIN 或 PATH 中的 ffmpeg。保存后自动重启应用。",
+                    &cur,
+                    false,
+                );
+            }
+            "download_embed_lyrics" => {
+                self.cfg.download_embed_lyrics = !self.cfg.download_embed_lyrics;
+                self.save_config();
+                self.toast(
+                    format!("下载内嵌歌词：{}（仅对之后的下载生效）", if self.cfg.download_embed_lyrics { "开" } else { "关" }),
+                    false,
+                );
+            }
+            "download_embed_cover" => {
+                self.cfg.download_embed_cover = !self.cfg.download_embed_cover;
+                self.save_config();
+                self.toast(
+                    format!("下载内嵌封面：{}（仅对之后的下载生效）", if self.cfg.download_embed_cover { "开" } else { "关" }),
+                    false,
+                );
+            }
+            "download_dir" => {
+                let effective = self.cfg.effective_download_dir().display().to_string();
+                let cur = if self.cfg.download_dir.trim().is_empty() {
+                    effective.clone()
+                } else {
+                    self.cfg.download_dir.clone()
+                };
+                self.open_setting_input(
+                    "download_dir",
+                    "自定义下载目录",
+                    &format!("留空恢复默认（{}）；支持 ~ 展开。保存后新下载任务立即使用此目录。", crate::config::default_download_dir().display()),
                     &cur,
                     false,
                 );

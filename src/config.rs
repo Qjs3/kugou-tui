@@ -375,10 +375,40 @@ impl Default for ProviderConfig {
     }
 }
 
+/// Default offline-download directory: the user's music folder plus
+/// `kugou-tui` (e.g. `~/音乐/kugou-tui`), falling back to `~/Music/kugou-tui`.
+pub fn default_download_dir() -> PathBuf {
+    let base = dirs::audio_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("kugou-tui")
+}
+
+/// Expand a leading `~` / `~/` in user-entered paths.
+pub fn expand_tilde(input: &str) -> PathBuf {
+    let raw = input.trim();
+    if raw == "~" {
+        if let Some(home) = dirs::home_dir() {
+            return home;
+        }
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub version: u32,
+    /// Custom offline-download directory; empty = `default_download_dir()`.
+    pub download_dir: String,
+    /// Embed LRC lyrics into downloaded audio tags.
+    pub download_embed_lyrics: bool,
+    /// Embed album cover art into downloaded audio tags.
+    pub download_embed_cover: bool,
     pub ui: UiConfig,
     pub playback: PlaybackConfig,
     pub lyrics: LyricsConfig,
@@ -392,6 +422,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: CONFIG_VERSION,
+            download_dir: String::new(),
+            download_embed_lyrics: true,
+            download_embed_cover: true,
             ui: UiConfig::default(),
             playback: PlaybackConfig::default(),
             lyrics: LyricsConfig::default(),
@@ -404,6 +437,17 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Effective offline download directory (defaults to `~/音乐/kugou-tui` /
+    /// the XDG music dir when `download_dir` is empty).
+    pub fn effective_download_dir(&self) -> PathBuf {
+        let raw = self.download_dir.trim();
+        if raw.is_empty() {
+            default_download_dir()
+        } else {
+            expand_tilde(raw)
+        }
+    }
+
     /// Load a config file, migrating older versions. Missing file -> defaults.
     pub fn load_or_default(path: &Path) -> Result<Self, String> {
         if !path.exists() {

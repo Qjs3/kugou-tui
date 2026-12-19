@@ -28,6 +28,20 @@ pub fn run_download(
     source: &str,
     dest: &Path,
     stop: Arc<AtomicBool>,
+    on_event: impl FnMut(DownloadEvent),
+) {
+    run_download_with_finalize(task_id, source, dest, stop, |_| Ok(()), on_event);
+}
+
+/// Like [`run_download`], but runs `finalize` on the finished file before
+/// emitting `Finished` (used to embed tags/cover/lyrics). Finalize errors are
+/// logged and do not discard the successfully downloaded audio.
+pub fn run_download_with_finalize(
+    task_id: &str,
+    source: &str,
+    dest: &Path,
+    stop: Arc<AtomicBool>,
+    finalize: impl FnOnce(&Path) -> Result<(), String>,
     mut on_event: impl FnMut(DownloadEvent),
 ) {
     let report_err = |on_event: &mut dyn FnMut(DownloadEvent), msg: String| {
@@ -47,11 +61,15 @@ pub fn run_download(
     };
     match result {
         Ok(true) => {
-            let bytes = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            let raw_bytes = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
             if let Err(e) = fs::rename(&part, dest) {
                 report_err(&mut on_event, format!("保存下载文件失败: {e}"));
                 return;
             }
+            if let Err(e) = finalize(dest) {
+                tracing::warn!("post-download metadata failed for {task_id}: {e}");
+            }
+            let bytes = fs::metadata(dest).map(|m| m.len()).unwrap_or(raw_bytes);
             on_event(DownloadEvent::Finished { task_id: task_id.to_string(), path: dest.to_string_lossy().into_owned(), bytes });
         }
         Ok(false) => { /* cancelled: keep .part for resume, emit nothing */ }

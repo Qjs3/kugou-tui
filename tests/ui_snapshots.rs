@@ -42,6 +42,7 @@ impl Harness {
         cfg.ui.cover_protocol = CoverProtocol::Tile;
         cfg.lyrics.show_translation = true;
         cfg.visualizer.enabled = false;
+        cfg.download_dir = tmp.path().join("music").join("kugou-tui").display().to_string();
         let audio = if real_audio {
             let tx2 = tx.clone();
             spawn_audio_backend(MockAudioBackend::new(), move |ev| {
@@ -2654,6 +2655,7 @@ fn dynamic_theme_is_cached_and_restored_on_next_launch() {
     cfg.provider.kind = ProviderKind::Mock;
     cfg.ui.cover_protocol = CoverProtocol::Tile;
     cfg.ui.set_theme_mode(ThemeMode::Cover);
+    cfg.download_dir = tmp.path().join("music").join("kugou-tui").display().to_string();
 
     let store = Arc::new(SqliteStorage::open(&db_path).unwrap());
     let (tx, rx) = mpsc::channel();
@@ -3220,4 +3222,154 @@ fn sidebar_cover_input_source_priority_full_width_divider_and_small_layout_hide(
         }
     }
     assert!(sidebar_cover_cells > 200, "playing the hovered song should still render its cover in the sidebar, found {sidebar_cover_cells} cells");
+}
+
+
+#[test]
+fn download_dir_setting_custom_path_reset_default_and_used_by_new_downloads() {
+    use kugou_tui::config::default_download_dir;
+    use kugou_tui::domain::Quality;
+
+    let mut h = Harness::new(false);
+    // Settings page (digit 7) exposes a download directory row.
+    h.key(KeyCode::Char('7'));
+    assert_eq!(h.app.route, Route::Settings);
+    let rows = h.app.settings_rows();
+    let row = rows
+        .iter()
+        .find(|r| matches!(&r.kind, RowKind::Setting(id) if id == "download_dir"))
+        .expect("download_dir setting row missing");
+    assert!(row.title.contains("下载目录"));
+    assert!(row.subtitle.contains("默认"), "row should describe default: {}", row.subtitle);
+
+    let custom = h._tmp.path().join("custom-downloads");
+    h.app.activate_setting("download_dir");
+    assert!(matches!(h.app.overlay, Some(Overlay::SettingInput(_))));
+    h.key_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    for ch in custom.display().to_string().chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Enter);
+    h.pump(30);
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.cfg.download_dir, custom.display().to_string());
+    assert_eq!(h.app.download_dir, custom);
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains(&format!("download_dir = \"{}\"", custom.display())), "config not persisted:\n{saved}");
+
+    // New downloads use the custom directory and existing task ids refresh file_path.
+    h.app.start_download("s01", Quality::High);
+    let first = h.app.downloads.iter().find(|d| d.song_id == "s01").unwrap().clone();
+    assert!(first.file_path.as_deref().unwrap_or("").starts_with(&custom.display().to_string()));
+    h.app.cancel_download(&first.id, "paused");
+    let custom2 = h._tmp.path().join("custom-downloads-2");
+    h.app.activate_setting("download_dir");
+    h.key_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    for ch in custom2.display().to_string().chars() {
+        h.key(KeyCode::Char(ch));
+    }
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.download_dir, custom2);
+    h.app.start_download("s01", Quality::High);
+    let restarted = h.app.downloads.iter().find(|d| d.song_id == "s01").unwrap().clone();
+    assert!(restarted.file_path.as_deref().unwrap_or("").starts_with(&custom2.display().to_string()), "existing task should move to new dir when restarted: {:?}", restarted.file_path);
+    h.app.pause_all_downloads();
+
+    // Downloads page header reflects the effective directory.
+    h.app.navigate(Route::Downloads);
+    let page = plain_lines(&h.render(80, 24));
+    assert!(page.contains(&custom2.display().to_string()), "downloads page should show custom dir:\n{page}");
+
+    // Clearing the input resets to the default music folder/kugou-tui.
+    h.app.activate_setting("download_dir");
+    h.key_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.cfg.download_dir, "");
+    assert_eq!(h.app.download_dir, default_download_dir());
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains("download_dir = \"\""), "reset not persisted:\n{saved}");
+    let rows = h.app.settings_rows();
+    let row = rows
+        .iter()
+        .find(|r| matches!(&r.kind, RowKind::Setting(id) if id == "download_dir"))
+        .unwrap();
+    assert!(row.right.contains(&default_download_dir().display().to_string()), "default path should be shown: {}", row.right);
+}
+
+
+#[test]
+fn download_embed_lyrics_and_cover_settings_control_audio_tags() {
+    use lofty::file::TaggedFileExt;
+    use lofty::picture::PictureType;
+    use lofty::probe::Probe;
+    use lofty::tag::{Accessor, ItemKey};
+
+    let mut h = Harness::new(true);
+    // Defaults are enabled, and both switches live in the settings list.
+    assert!(h.app.cfg.download_embed_lyrics);
+    assert!(h.app.cfg.download_embed_cover);
+    let rows = h.app.settings_rows();
+    for id in ["download_embed_lyrics", "download_embed_cover"] {
+        let row = rows
+            .iter()
+            .find(|r| matches!(&r.kind, RowKind::Setting(sid) if sid == id))
+            .unwrap_or_else(|| panic!("missing setting row {id}"));
+        assert!(row.subtitle.contains("音频标签") || row.subtitle.contains("封面"), "row {id}: {}", row.subtitle);
+    }
+
+    // Download s01 with embedding enabled: title/artist/lyrics/front cover are written.
+    h.app.play_songs(vec!["s01".into()], 0, 0);
+    h.pump(350);
+    h.app.navigate(Route::NowPlaying);
+    h.key(KeyCode::Char('D'));
+    let id1 = h.app.downloads.iter().find(|d| d.song_id == "s01").expect("s01 task").id.clone();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        h.pump(100);
+        if h.app.downloads.iter().find(|d| d.id == id1).map(|d| d.status == DownloadStatus::Done).unwrap_or(false) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "embedded download timed out");
+    }
+    let path1 = h.app.downloads.iter().find(|d| d.id == id1).unwrap().file_path.clone().unwrap();
+    let tagged = Probe::open(&path1).unwrap().guess_file_type().unwrap().read().unwrap();
+    let tag = tagged.primary_tag().expect("downloaded file should have embedded metadata");
+    assert_eq!(tag.title().as_deref(), Some("夜航船"));
+    let lyrics = tag
+        .get_string(ItemKey::Lyrics)
+        .or_else(|| tag.get_string(ItemKey::UnsyncLyrics))
+        .expect("embedded lyrics missing");
+    assert!(lyrics.contains("[00:"), "embedded lyrics should be LRC:\n{lyrics}");
+    let picture = tag.get_picture_type(PictureType::CoverFront).expect("embedded cover missing");
+    assert!(picture.data().starts_with(&[0x89, b'P', b'N', b'G']));
+
+    // Toggle both settings off and verify persistence.
+    h.app.activate_setting("download_embed_lyrics");
+    h.app.activate_setting("download_embed_cover");
+    assert!(!h.app.cfg.download_embed_lyrics);
+    assert!(!h.app.cfg.download_embed_cover);
+    let saved = std::fs::read_to_string(&h.app.paths.config_file).unwrap_or_default();
+    assert!(saved.contains("download_embed_lyrics = false"), "{saved}");
+    assert!(saved.contains("download_embed_cover = false"), "{saved}");
+
+    // Download s02 with embedding disabled: no lyrics/cover tag is added.
+    h.app.play_songs(vec!["s02".into()], 0, 0);
+    h.pump(350);
+    h.app.navigate(Route::NowPlaying);
+    h.key(KeyCode::Char('D'));
+    let id2 = h.app.downloads.iter().find(|d| d.song_id == "s02").expect("s02 task").id.clone();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        h.pump(100);
+        if h.app.downloads.iter().find(|d| d.id == id2).map(|d| d.status == DownloadStatus::Done).unwrap_or(false) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "plain download timed out");
+    }
+    let path2 = h.app.downloads.iter().find(|d| d.id == id2).unwrap().file_path.clone().unwrap();
+    let tagged2 = Probe::open(&path2).unwrap().guess_file_type().unwrap().read().unwrap();
+    if let Some(tag) = tagged2.primary_tag() {
+        assert!(tag.get_picture_type(PictureType::CoverFront).is_none(), "cover must not be embedded when disabled");
+        assert!(tag.get_string(ItemKey::Lyrics).is_none() && tag.get_string(ItemKey::UnsyncLyrics).is_none(), "lyrics must not be embedded when disabled");
+    }
 }

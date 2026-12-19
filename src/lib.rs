@@ -15,6 +15,7 @@ pub mod config;
 pub mod cover;
 pub mod domain;
 pub mod download;
+pub mod embed;
 pub mod library;
 pub mod lyrics;
 pub mod media_controls;

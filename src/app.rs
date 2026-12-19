@@ -17,7 +17,7 @@ use crate::auth::{AuthBackend, AuthSession, AuthState, MockAuth, QrKind, QrPoll}
 use crate::config::{AudioBackendKind, Config, CoverProtocol, NavMode, NowPlayingSplit, Paths, ProviderKind, ThemeMode};
 use crate::cover::{decode_cover, effective_protocol, env_claims_kitty, env_claims_truecolor, DecodedCover, EffectiveCover, KittyPlacement};
 use crate::domain::*;
-use crate::download::{part_path, run_download, DownloadEvent};
+use crate::download::{part_path, run_download_with_finalize, DownloadEvent};
 use crate::library::Library;
 use crate::lyrics::{parse_lyrics, LyricDoc};
 use crate::player::{Player, PlayerEffect};
@@ -750,7 +750,7 @@ impl App {
         let truecolor = env_claims_truecolor();
         let cover_protocol = effective_protocol(cfg.ui.cover_protocol, kitty_env, truecolor);
         let sidebar_collapsed = cfg.ui.sidebar_collapsed;
-        let download_dir = paths.data_dir.join("downloads");
+        let download_dir = cfg.effective_download_dir();
         let mut downloads = store.load_downloads();
         for t in &mut downloads {
             if matches!(t.status, DownloadStatus::Running | DownloadStatus::Queued) {
@@ -1582,6 +1582,7 @@ impl App {
             existing.bytes_done = 0;
             existing.bytes_total = None;
             existing.error = None;
+            existing.file_path = Some(dest.to_string_lossy().into_owned());
             existing.updated_at = now;
         } else {
             self.downloads.push(task);
@@ -1625,6 +1626,14 @@ impl App {
         self.download_stop.insert(task_id.clone(), stop.clone());
         let provider = self.provider.clone();
         let tx = self.msg_tx.clone();
+        let cache_dir = self.paths.cache_dir.clone();
+        let song = self.songs.get(&song_id).cloned();
+        let title = song.as_ref().map(|s| s.title.clone()).unwrap_or_default();
+        let artist = song.as_ref().map(|s| self.artist_names(s)).unwrap_or_default();
+        let album = song.as_ref().map(|s| self.album_name(s)).unwrap_or_default();
+        let cover_ref = song.as_ref().and_then(|s| s.cover.clone());
+        let embed_lyrics = self.cfg.download_embed_lyrics;
+        let embed_cover = self.cfg.download_embed_cover;
         thread::spawn(move || {
             let source = match provider.resolve_stream(&song_id, quality) {
                 Ok(info) => info.source,
@@ -1633,9 +1642,47 @@ impl App {
                     return;
                 }
             };
-            run_download(&task_id, &source, &dest, stop, |ev| {
-                let _ = tx.send(Msg::Download(ev));
-            });
+            let embed_provider = provider.clone();
+            let embed_song_id = song_id.clone();
+            let tx2 = tx.clone();
+            run_download_with_finalize(
+                &task_id,
+                &source,
+                &dest,
+                stop,
+                move |path| {
+                    if !embed_lyrics && !embed_cover {
+                        return Ok(());
+                    }
+                    let lyrics = if embed_lyrics {
+                        embed_provider
+                            .lyrics(&embed_song_id)
+                            .ok()
+                            .and_then(|raw| crate::embed::lyrics_lrc_text(&raw))
+                    } else {
+                        None
+                    };
+                    let cover = if embed_cover {
+                        cover_ref
+                            .as_deref()
+                            .and_then(|reference| fetch_cover_cached(&embed_provider, &cache_dir, reference).ok())
+                            .map(|c| c.png)
+                    } else {
+                        None
+                    };
+                    let info = crate::embed::EmbedTags {
+                        title: &title,
+                        artist: &artist,
+                        album: &album,
+                        lyrics: lyrics.as_deref(),
+                        cover: cover.as_deref(),
+                    };
+                    crate::embed::embed_tags(path, &info)
+                },
+                |ev| {
+                    let _ = tx2.send(Msg::Download(ev));
+                },
+            );
         });
     }
 
@@ -3020,6 +3067,13 @@ impl App {
                 self.cfg.audio.ffmpeg_bin = val.clone();
                 msg = format!("ffmpeg 路径：{}", if val.is_empty() { "自动（环境变量 / PATH）" } else { &val });
                 restart = true;
+            }
+            "download_dir" => {
+                // Empty value resets to the default music folder/kugou-tui.
+                self.cfg.download_dir = val.clone();
+                let effective = self.cfg.effective_download_dir();
+                self.download_dir = effective.clone();
+                msg = format!("下载目录：{}", effective.display());
             }
             "sync_url" => {
                 self.cfg.sync.url = val.clone();
